@@ -495,7 +495,8 @@ def compose_react_short(
             canvas = draw_top_headline(canvas, headline, progress_0_1=(t / max(0.1, t_hook_end + 0.4)))
 
         if caption_str:
-            canvas = draw_caption_chunk(canvas, caption_str, active_word_idx, y_center=1350)
+            cap_y = 960 if is_humor_full else 1350
+            canvas = draw_caption_chunk(canvas, caption_str, active_word_idx, y_center=cap_y)
 
         writer.write(canvas)
 
