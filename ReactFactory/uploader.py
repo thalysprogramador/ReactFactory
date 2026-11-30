@@ -130,6 +130,8 @@ def _resumable_upload_with_rotation(video_path, metadata, upload_timeout=600):
 
 def upload_short_to_youtube(video_path, title, description, tags=None, privacy_status="public"):
     """Faz upload do vídeo final para o YouTube Shorts com rotação automática entre Projetos YT 1, 2 e 3."""
+    theme = os.environ.get("CHANNEL_THEME", "humor_br").strip().lower()
+    cat_id = "20" if theme == "gta6" else "24"  # 24 = Entretenimento (Humor/Cortes) | 20 = Gaming
     if "#shorts" not in title.lower():
         title = f"{title[:88]} #shorts"
 
@@ -137,8 +139,8 @@ def upload_short_to_youtube(video_path, title, description, tags=None, privacy_s
         "snippet": {
             "title": title[:100],
             "description": description,
-            "tags": tags or ["shorts", "gta 6", "viral", "curiosidades"],
-            "categoryId": "20",  # Gaming / Jogos
+            "tags": tags or (["shorts", "gta 6", "viral"] if theme == "gta6" else ["shorts", "cortes", "humor", "viral", "memes brasil"]),
+            "categoryId": cat_id,
             "defaultLanguage": "pt-BR",
             "defaultAudioLanguage": "pt-BR",
         },
