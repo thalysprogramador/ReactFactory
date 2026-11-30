@@ -176,18 +176,68 @@ def draw_top_headline(frame_bgr, headline_text, progress_0_1=0.0, source_badge=N
     return cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
 
 
-def fit_widescreen_cinematic(frame, target_w=1080, target_h=1920, zoom=1.0, pan_x=0.0):
+_FACE_CASCADE = None
+
+
+def _detect_speaker_anchor_x(video_path):
     """
-    Enquadramento Vertical V5 para Shorts (ZERO CORTE LATERAL — 100% da imagem 16:9 visível!):
-    - Preserva a proporção original do vídeo 16:9 (1080x608 sem cortar absolutamente nada nas laterais!)
-      centralizado confortavelmente em y=490..1098 sobre fundo ambiente desfocado e colorido do próprio jogo.
-    - Se o vídeo fonte já for vertical (9:16), preenche 1080x1920 nativamente.
+    Detecta a posição horizontal média do rosto do humorista/entrevistado (0.0=esq, 0.5=centro, 1.0=dir)
+    para enquadrar cortes horizontais (16:9) em 100% TELA CHEIA VERTICAL (1080x1920) sem cortar a pessoa!
+    """
+    global _FACE_CASCADE
+    try:
+        if _FACE_CASCADE is None:
+            xml_p = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+            if os.path.exists(xml_p):
+                _FACE_CASCADE = cv2.CascadeClassifier(xml_p)
+        if _FACE_CASCADE is None:
+            return 0.5
+        cap = cv2.VideoCapture(video_path)
+        tot = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        xs = []
+        for frac in (0.15, 0.35, 0.55, 0.75):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(tot * frac))
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                continue
+            h, w = fr.shape[:2]
+            if w <= h * 1.05:
+                cap.release()
+                return 0.5
+            gray = cv2.cvtColor(cv2.resize(fr, (640, int(640 * h / w))), cv2.COLOR_BGR2GRAY)
+            faces = _FACE_CASCADE.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(36, 36))
+            if len(faces) > 0:
+                # Escolhe o maior rosto visível no quadro
+                fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+                xs.append((fx + fw * 0.5) / 640.0)
+        cap.release()
+        if xs:
+            xs.sort()
+            return float(xs[len(xs) // 2])
+    except Exception:
+        pass
+    return 0.5
+
+
+def fit_widescreen_cinematic(frame, target_w=1080, target_h=1920, zoom=1.0, pan_x=0.0, full_bleed=False, anchor_x=0.5):
+    """
+    Enquadramento Vertical V10.3:
+    - Se o vídeo já for vertical (9:16) OU `full_bleed=True` (padrão para Humor & Cortes BR!):
+      preenche 100% DA TELA CHEIA (1080x1920 de cima a baixo, ZERO barras pretas/desfocadas!),
+      centralizando automaticamente no rosto de quem está falando (`anchor_x`)!
+    - Modo janela 16:9 usado apenas quando `full_bleed=False` (ex: gameplay widescreen).
     """
     h, w = frame.shape[:2]
     if w <= h * 1.05:
-        # Vídeo já vertical (9:16 TikTok/Reels/Shorts): aplica reframe transformativo suave (min 1.045x)
-        # limpando marcas d'água de borda e mantendo movimento orgânico de câmera!
         return crop_resize(frame, target_w, target_h, zoom=max(1.045, zoom), pan_x=pan_x)
+
+    if full_bleed:
+        target_ratio = target_w / float(target_h)
+        crop_w = max(2, int(round(h * target_ratio)))
+        cx = int(round(w * anchor_x + pan_x * w * 0.08))
+        x0 = max(0, min(w - crop_w, cx - crop_w // 2))
+        vert_slice = frame[:, x0 : x0 + crop_w]
+        return crop_resize(vert_slice, target_w, target_h, zoom=max(1.02, zoom), pan_x=0.0)
 
     # 1. Fundo ambiente desfocado com atmosfera do jogo
     bg_small = cv2.resize(frame, (180, 320), interpolation=cv2.INTER_AREA)
@@ -364,6 +414,8 @@ def compose_react_short(
         f"Analise={inter_dur:.1f}s | Climax={part2_dur:.1f}s | Total={t_total:.1f}s"
     )
 
+    is_humor_full = (script_data.get("theme") or os.environ.get("CHANNEL_THEME", "humor_br")).strip().lower() != "gta6"
+    speaker_anchor_x = _detect_speaker_anchor_x(viral_video_path) if is_humor_full else 0.5
     viral_reader = VideoClipReader(viral_video_path, max_dim=1440, compress=True)
 
     headline = script_data.get("headline_top", "OLHA ESSA RESPOSTA!")
@@ -396,7 +448,8 @@ def compose_react_short(
             teaser_t = min(max_viral_use - 0.1, max(0.0, inter_sec - 1.6) + t * 0.65)
             v_frame = viral_reader.get_frame_at(teaser_t, loop=False)
             canvas = fit_widescreen_cinematic(
-                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog, pan_x=0.05 * math.sin(t * 1.4)
+                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog, pan_x=0.05 * math.sin(t * 1.4),
+                full_bleed=is_humor_full, anchor_x=speaker_anchor_x,
             )
             caption_str, active_word_idx = get_active_chunk(hook_words, prog)
 
@@ -405,7 +458,8 @@ def compose_react_short(
             prog_p1 = v_t / max(0.1, part1_dur)
             v_frame = viral_reader.get_frame_at(v_t, loop=False)
             canvas = fit_widescreen_cinematic(
-                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog_p1, pan_x=0.06 * math.sin(v_t * 0.8)
+                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog_p1, pan_x=0.06 * math.sin(v_t * 0.8),
+                full_bleed=is_humor_full, anchor_x=speaker_anchor_x,
             )
 
         elif t < t_inter_end:
@@ -413,7 +467,10 @@ def compose_react_short(
             inter_t = t - t_part1_end
             prog = inter_t / max(0.1, inter_dur)
             v_frame = viral_reader.get_frame_at(inter_sec + inter_t * 0.22, loop=False)
-            canvas = fit_widescreen_cinematic(v_frame, 1080, 1920, zoom=1.075 + 0.055 * prog)
+            canvas = fit_widescreen_cinematic(
+                v_frame, 1080, 1920, zoom=1.075 + 0.055 * prog,
+                full_bleed=is_humor_full, anchor_x=speaker_anchor_x,
+            )
             canvas = np.clip(canvas.astype(np.float32) * 0.90, 0, 255).astype(np.uint8)
             caption_str, active_word_idx = get_active_chunk(inter_words, prog)
 
@@ -423,7 +480,8 @@ def compose_react_short(
             v_t = inter_sec + part2_t
             v_frame = viral_reader.get_frame_at(v_t, loop=False)
             canvas = fit_widescreen_cinematic(
-                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog_p2, pan_x=-0.06 * math.sin(part2_t * 0.8)
+                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog_p2, pan_x=-0.06 * math.sin(part2_t * 0.8),
+                full_bleed=is_humor_full, anchor_x=speaker_anchor_x,
             )
 
             time_left = t_total - t
