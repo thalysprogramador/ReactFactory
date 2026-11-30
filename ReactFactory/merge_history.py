@@ -7,6 +7,7 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 GTA6_FILE = os.path.join(DATA_DIR, "history_gta6.json")
 POSTED_FILE = os.path.join(DATA_DIR, "history_posted.json")
 V5_FILE = os.path.join(DATA_DIR, "history_v5.json")
+HUMOR_FILE = os.path.join(DATA_DIR, "history.json")
 
 
 def _load_json(path, default):
@@ -63,6 +64,7 @@ def main():
     bak_gta6 = _load_json(GTA6_FILE, {}) if os.path.exists(GTA6_FILE) else None
     bak_posted = _load_json(POSTED_FILE, {}) if os.path.exists(POSTED_FILE) else None
     bak_v5 = _load_json(V5_FILE, {}) if os.path.exists(V5_FILE) else None
+    bak_humor = _load_json(HUMOR_FILE, {}) if os.path.exists(HUMOR_FILE) else None
 
     for attempt in range(4):
         subprocess.run(["git", "checkout", "--", "ReactFactory/data"], check=False)
@@ -71,6 +73,13 @@ def main():
         subprocess.run(["git", "reset", "--hard", "origin/main"], check=True)
 
         os.makedirs(DATA_DIR, exist_ok=True)
+        if bak_humor:
+            remote_h = _load_json(HUMOR_FILE, {"used_ids": [], "posts": []})
+            merged_h = _merge_gta6(remote_h, bak_humor)
+            merged_h.pop("short_angles", None)
+            merged_h.pop("long_angles", None)
+            with open(HUMOR_FILE, "w", encoding="utf-8") as f:
+                json.dump(merged_h, f, indent=2, ensure_ascii=False)
         if bak_gta6:
             remote_g = _load_json(GTA6_FILE, {"used_ids": [], "short_angles": [], "long_angles": [], "posts": []})
             with open(GTA6_FILE, "w", encoding="utf-8") as f:
