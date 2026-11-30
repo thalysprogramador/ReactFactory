@@ -24,18 +24,16 @@ os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 YOUTUBE_HUMOR_QUERIES = [
-    "corte podpah engraçado shorts",
-    "ticaracaticast corte engraçado shorts",
-    "diogo defante corte engraçado shorts",
-    "igor guimarães corte podcast shorts",
-    "afonso padilha stand up shorts",
-    "bruna louise stand up shorts",
-    "thiago ventura stand up shorts",
-    "casimiro reagindo engraçado shorts",
-    "porta dos fundos shorts",
-    "achismos mauricio meirelles corte shorts",
-    "entrevista engraçada meme brasil shorts",
-    "inteligencia ltda corte engraçado shorts",
+    "afonso padilha stand up corte",
+    "bruna louise stand up corte",
+    "thiago ventura stand up corte",
+    "igor guimarães stand up corte",
+    "porta dos fundos trecho",
+    "podpah corte oficial engraçado",
+    "ticaracaticast corte oficial",
+    "achismos mauricio meirelles corte",
+    "diogo defante entrevista rua",
+    "inteligencia ltda corte engraçado",
 ]
 
 TWITCH_BR_CREATORS = [
@@ -51,6 +49,7 @@ BLOCKED_WORDS = [
     "fight", "briga", "war", "guerra", "nsfw", "blood", "luto", "morre ",
     "tigrinho", "blaze", "cassino", "aposta", "betano", "bet365", "fortune tiger",
     " +18", "18+", "nude", "pelad", "sexo", "onlyfans", "privacy", "suicid",
+    "top 5", "top 10", "top 3", "ranking", "rank ", "ranks",
 ]
 
 
@@ -251,6 +250,7 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
         "{\n"
         "  \"seguro_familia_sem_18\": true/false (false IMEDIATO se houver nudez, roupa íntima/biquíni sensual, conotação sexual explícita, violência, sangue, brigas reais, acidentes, tragédias, drogas ou discurso de ódio),\n"
         "  \"sem_propaganda_ou_aposta\": true/false (false se houver jogo de slot/cassino/tigrinho/roleta, banner de aposta/Blaze/Bet, cupom patrocinado ou foto estática parada),\n"
+        "  \"video_limpo_sem_edicao_alheia\": true/false (false IMEDIATO se o vídeo já for uma compilação 'Top 5 / Ranking 1. 2. 3. 4. 5.' de outro canal de cortes, se tiver título gigante fixo queimado no topo da tela ou @marca_dagua grande de página de terceiros! Queremos APENAS 1 corte/cena limpa original!),\n"
         "  \"idioma_br_ou_visual_universal\": true/false (true se a fala principal for em Português do Brasil OU se for reação/humor visual universal),\n"
         "  \"nota_humor_ou_curiosidade\": 1-10 (dê >= 7 se houver piada, história engraçada, resenha divertida, susto cômico, resposta afiada ou curiosidade interessante; dê <= 5 se for sem graça ou sem contexto),\n"
         "  \"quem_aparece\": \"nome do humorista/podcast/streamer ou descrição curta\",\n"
@@ -273,12 +273,13 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
 
     ok_safe = bool(v.get("seguro_familia_sem_18", False))
     ok_noads = bool(v.get("sem_propaganda_ou_aposta", False))
+    ok_clean = bool(v.get("video_limpo_sem_edicao_alheia", False))
     ok_lang = bool(v.get("idioma_br_ou_visual_universal", False))
     nota = int(v.get("nota_humor_ou_curiosidade", 0) or 0)
-    approved = ok_safe and ok_noads and ok_lang and nota >= min_score
+    approved = ok_safe and ok_noads and ok_clean and ok_lang and nota >= min_score
     print(
-        f"[CURADOR V10 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} br={ok_lang} nota={nota}/10 "
-        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:115]}",
+        f"[CURADOR V10.2 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} limpo={ok_clean} br={ok_lang} nota={nota}/10 "
+        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:110]}",
         flush=True,
     )
     return approved, v
