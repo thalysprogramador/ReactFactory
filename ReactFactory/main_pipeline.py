@@ -39,9 +39,9 @@ def run_pipeline(do_upload=False, max_qc_attempts=2):
 
 
 def _run_pipeline_once(do_upload=False, qc_attempt=1):
-    theme = os.environ.get("CHANNEL_THEME", "gta6").strip().lower()
+    theme = os.environ.get("CHANNEL_THEME", "humor_br").strip().lower()
     print("====================================================")
-    print(f"   INICIANDO ESTEIRA PRO SHORTS V8 ({theme.upper()} | TENTATIVA {qc_attempt})")
+    print(f"   INICIANDO ESTEIRA PRO SHORTS V10 ({theme.upper()} | TENTATIVA {qc_attempt})")
     print("====================================================")
 
     sfx_whoosh, sfx_freeze = ensure_sfx()
@@ -127,11 +127,14 @@ def _run_pipeline_once(do_upload=False, qc_attempt=1):
     yt_video_id = None
     if do_upload:
         print("[5/5] Fazendo upload automático para o YouTube Shorts...")
+        default_t = "Momento hilário! 😂 #shorts" if theme != "gta6" else "Segredo absurdo do GTA 6! #gta6 #shorts"
+        default_d = "#shorts #cortes #humor #viral" if theme != "gta6" else "#gta6 #gtavi #rockstargames #shorts"
+        default_tags = ["cortes", "humor", "shorts", "viral", "memes brasil"] if theme != "gta6" else ["gta 6", "gta vi", "shorts", "viral"]
         yt_video_id = upload_short_to_youtube(
             video_path=final_output,
-            title=script_data.get("yt_title", "Segredo absurdo do GTA 6! #gta6 #shorts"),
-            description=script_data.get("yt_description", "#gta6 #gtavi #rockstargames #shorts"),
-            tags=script_data.get("yt_tags", ["gta 6", "gta vi", "rockstar games", "shorts", "viral"]),
+            title=script_data.get("yt_title", default_t),
+            description=script_data.get("yt_description", default_d),
+            tags=script_data.get("yt_tags", default_tags),
             privacy_status="public",
         )
         if yt_video_id and short_thumb and os.path.exists(short_thumb):
