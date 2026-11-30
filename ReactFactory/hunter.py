@@ -1,11 +1,16 @@
-import os
+import base64
 import json
+import os
 import random
 import re
-import base64
-import urllib.request
+import subprocess
+import sys
+import tempfile
 import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
+
+import cv2
 import imageio_ffmpeg
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -18,50 +23,25 @@ FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
-# 1. Hashtags brasileiras que capturam trends do TikTok/Reels/Influenciadores/Memes/Curiosidades no YouTube BR
-BR_HASHTAG_FEEDS = [
-    "humorbrasil",
-    "memesbrasil",
-    "tiktokbrasil",
-    "influenciadores",
-    "podpah",
-    "shortsbrasil",
-    "brasilviral",
-    "comediabrasil",
-    "curiosidadesbrasil",
-    "fypbrasil",
+YOUTUBE_HUMOR_QUERIES = [
+    "corte podpah engraçado shorts",
+    "ticaracaticast corte engraçado shorts",
+    "diogo defante corte engraçado shorts",
+    "igor guimarães corte podcast shorts",
+    "afonso padilha stand up shorts",
+    "bruna louise stand up shorts",
+    "thiago ventura stand up shorts",
+    "casimiro reagindo engraçado shorts",
+    "porta dos fundos shorts",
+    "achismos mauricio meirelles corte shorts",
+    "entrevista engraçada meme brasil shorts",
+    "inteligencia ltda corte engraçado shorts",
 ]
 
-# 2. Canais brasileiros gigantes de trends, entretenimento, humor, curiosidades e influenciadores
-SOURCE_CHANNELS = [
-    "@Enaldinho", "@vocesabia", "@AlmanaqueSOS", "@DiogoDefante",
-    "@cienciatododia", "@Nostalgia", "@t3ddy",
-    "@ManualdoMundo", "@PortaDosFundos",
-    "@rezendeevil", "@FatosDesconhecidos", "@Podpah", "@FlowPodcast", "@felipeneto",
-]
-
-TIKTOK_NICHE_POOLS = {
-    "memes_humor": [
-        "@portadosfundos", "@whinderssonnunes", "@t3ddy", "@juliococielo",
-        "@diogodefante", "@rafaelportugal", "@tirullipa", "@matheusceara",
-        "@brunalouise", "@afonso_padilha",
-    ],
-    "trends_acontecimentos": [
-        "@choquei", "@alfinetei", "@g1", "@metropoles",
-        "@cnnbrasil", "@uoloficial", "@razoesparaacreditar",
-    ],
-    "curiosidades_ciencia": [
-        "@manualdomundo", "@cienciatododia", "@vocesabia",
-        "@fatosdesconhecidos", "@almanaque.sos", "@superinteressante",
-    ],
-    "cortes_entretenimento": [
-        "@podpah", "@flowpodcast", "@inteligencialtda", "@ticaracaticast",
-        "@enaldinho", "@rezendeevil", "@casimito", "@loudgg",
-    ],
-}
-
-TIKTOK_CURATED_CREATORS = [
-    handle for handles in TIKTOK_NICHE_POOLS.values() for handle in handles
+TWITCH_BR_CREATORS = [
+    "alanzoka", "cellbit", "tioorochitwitch", "mount", "gaules",
+    "calango", "felps", "smzinho", "baiano", "yoda",
+    "bisteconee", "hayashii", "minerva", "deercheerup",
 ]
 
 BLOCKED_WORDS = [
@@ -69,11 +49,20 @@ BLOCKED_WORDS = [
     "tragedia", "tragédia", "sangue", "policia", "polícia", "preso", "facção",
     "kill", "dead", "death", "murder", "shooting", "gun", "crash", "accident",
     "fight", "briga", "war", "guerra", "nsfw", "blood", "luto", "morre ",
+    "tigrinho", "blaze", "cassino", "aposta", "betano", "bet365", "fortune tiger",
+    " +18", "18+", "nude", "pelad", "sexo", "onlyfans", "privacy", "suicid",
 ]
 
-# Evita vídeos em espanhol/gringo que às vezes usam #fypbrasil
-_SPANISH_MARKERS = (" esto ", " los ", " las ", " pero ", " cuando ", " increíble", " hicieron ", " para ti ")
-_PT_MARKERS = (" não ", " nao ", " pra ", " você", " voce", " gente", " mano", " olha", " como ", " quando ", " por que ", " pq ", " de ", " do ", " da ", " é ", " tá ", " kkk", "brasil")
+
+def _get_secret(env_name, filename):
+    v = (os.environ.get(env_name) or "").strip()
+    if v:
+        return v
+    p = os.path.join(ROOT_DIR, "_render_secrets", filename)
+    if os.path.exists(p):
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    return ""
 
 
 def load_history():
@@ -83,53 +72,37 @@ def load_history():
                 return json.load(f)
         except Exception:
             pass
-    return {"used_ids": []}
+    return {"used_ids": [], "posts": []}
 
 
 def save_history(video_id, metadata=None):
     hist = load_history()
-    if video_id not in hist["used_ids"]:
-        hist["used_ids"].append(video_id)
+    used = hist.setdefault("used_ids", [])
+    if video_id not in used:
+        used.append(video_id)
     if metadata:
         hist.setdefault("posts", []).append(metadata)
+        hist["posts"] = hist["posts"][-120:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(hist, f, indent=2, ensure_ascii=False)
 
 
+def get_recent_published_titles(limit=40):
+    hist = load_history()
+    posts = hist.get("posts") or []
+    titles = []
+    for p in reversed(posts):
+        t = (p.get("yt_title") or p.get("original_title") or "").strip()
+        if t and t not in titles:
+            titles.append(t)
+        if len(titles) >= limit:
+            break
+    return titles
+
+
 def _is_blocked(title):
-    t = (title or "").lower()
+    t = f" {(title or '').lower()} "
     return any(w in t for w in BLOCKED_WORDS)
-
-
-def _looks_non_brazilian(full_info):
-    lang = (full_info.get("language") or "").lower()
-    if lang.startswith("pt"):
-        return False
-    if lang and lang not in ("pt", "pt-br", "und", "zxx"):
-        return True
-    txt = f" {full_info.get('title', '')} {full_info.get('description', '')[:250]} ".lower()
-    has_pt_chars = bool(re.search(r"[ãõçáéíóúâêô]", txt)) or any(m in txt for m in _PT_MARKERS)
-    has_es = any(m in txt for m in _SPANISH_MARKERS) or ("¿" in txt or "¡" in txt)
-    if has_es and not has_pt_chars:
-        return True
-    return False
-
-
-def _views_per_day(info):
-    views = info.get("view_count") or 0
-    ts = info.get("timestamp")
-    up = info.get("upload_date")
-    try:
-        if ts:
-            pub = datetime.fromtimestamp(ts, tz=timezone.utc)
-        elif up:
-            pub = datetime.strptime(up, "%Y%m%d").replace(tzinfo=timezone.utc)
-        else:
-            return 0.0, 9999
-        days = max(0.5, (datetime.now(timezone.utc) - pub).total_seconds() / 86400)
-        return views / days, days
-    except Exception:
-        return 0.0, 9999
 
 
 def _parse_iso_duration(iso_dur):
@@ -151,49 +124,28 @@ def _parse_iso_duration(iso_dur):
     return total
 
 
-def _get_youtube_cookies_file():
-    """Prepara cookies.txt autenticado a partir do secret YOUTUBE_COOKIES_B64 ou arquivo local."""
-    cookie_dest = os.path.join(TEMP_DIR, "yt_cookies.txt")
-    b64_val = os.environ.get("YOUTUBE_COOKIES_B64", "").strip()
-    if b64_val:
-        raw = base64.b64decode(b64_val).decode("utf-8", errors="replace")
-        with open(cookie_dest, "w", encoding="utf-8") as f:
-            f.write(raw)
-        return cookie_dest
-
-    raw_txt = os.environ.get("YOUTUBE_COOKIES_TXT", "").strip()
-    if raw_txt:
-        with open(cookie_dest, "w", encoding="utf-8") as f:
-            f.write(raw_txt)
-        return cookie_dest
-
-    local_cookie = os.path.join(ROOT_DIR, "_render_secrets", "youtube_cookies.txt")
-    if os.path.exists(local_cookie) and os.path.getsize(local_cookie) > 50:
-        return local_cookie
-    return None
-
-
 def _fetch_videos_metadata_api(video_ids):
-    """Busca metadados oficiais de até 50 vídeos de uma vez via YouTube Data API v3 (sem anti-bot)."""
+    """Busca metadados oficiais de até 50 vídeos via YouTube Data API v3 com rotação OAuth (1 -> 2 -> 3)."""
+    token = None
     try:
-        from uploader import get_youtube_access_token
-        token = get_youtube_access_token(1)
-    except Exception as e:
-        print(f"[HUNTER BR] Aviso OAuth Data API ({e}), tentando fallback yt-dlp...")
+        from uploader import get_youtube_access_token  # noqa: WPS433
+        for idx in (1, 2, 3):
+            try:
+                token = get_youtube_access_token(idx)
+                if token:
+                    break
+            except Exception:
+                pass
+    except Exception:
+        pass
+    if not token:
         return {}
 
     result = {}
     for i in range(0, len(video_ids), 50):
         chunk = video_ids[i:i + 50]
-        url = (
-            "https://www.googleapis.com/youtube/v3/videos"
-            f"?part=snippet,contentDetails,statistics&id={urllib.parse.quote(','.join(chunk))}"
-        )
-        req = urllib.request.Request(
-            url,
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            method="GET",
-        )
+        url = f"https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,statistics&id={urllib.parse.quote(','.join(chunk))}"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=25) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         for item in data.get("items", []):
@@ -202,404 +154,516 @@ def _fetch_videos_metadata_api(video_ids):
             cd = item.get("contentDetails", {})
             st = item.get("statistics", {})
             pub_iso = sn.get("publishedAt", "")
-            ts = None
-            if pub_iso:
-                ts = datetime.fromisoformat(pub_iso.replace("Z", "+00:00")).timestamp()
+            ts = datetime.fromisoformat(pub_iso.replace("Z", "+00:00")).timestamp() if pub_iso else None
             result[vid] = {
                 "id": vid,
                 "title": sn.get("title", ""),
                 "description": sn.get("description", ""),
                 "language": sn.get("defaultAudioLanguage") or sn.get("defaultLanguage") or "",
                 "duration": _parse_iso_duration(cd.get("duration", "")),
-                "view_count": int(st.get("viewCount") or 0),
+                "view_count": int(st.get("view_count") or st.get("viewCount") or 0),
                 "timestamp": ts,
                 "webpage_url": f"https://www.youtube.com/watch?v={vid}",
             }
     return result
 
 
-def _ensure_h264_mp4(path):
-    """Garante compatibilidade OpenCV caso o vídeo baixado venha em AV1/HEVC."""
-    import subprocess
-    import cv2
+def _ensure_h264_mp4(path, max_dur=27.0):
+    """Garante vídeo H.264 + áudio AAC limpo (11s-27s) compatível com OpenCV e FFmpeg."""
     cap = cv2.VideoCapture(path)
     ok, _ = cap.read()
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    n_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
     cap.release()
-    if ok:
+    dur = (n_frames / fps) if (fps > 0 and n_frames > 0) else 0
+    if ok and 8.0 <= dur <= max_dur + 1.0:
         return
     tmp = path + ".h264.mp4"
-    subprocess.run(
-        [FFMPEG_EXE, "-y", "-i", path, "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", tmp],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
-    )
+    cmd = [FFMPEG_EXE, "-y", "-i", path]
+    if dur > max_dur + 1.0:
+        cmd += ["-t", f"{max_dur:.2f}"]
+    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "44100", "-ac", "2", tmp]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=75)
     os.replace(tmp, path)
 
 
-def _discover_open_tiktok_signals():
+def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_score=7):
     """
-    Descobre vídeos e perfis virais do TikTok no Brasil em ALTA AGORA, sem depender só de canais fixos:
-    combina Google Trends BR + Google News BR + Gemini Google Search Grounding em 5 nichos
-    (memes, humor, trends em alta, acontecimentos, curiosidades).
+    GATE DE ALTA RESOLUÇÃO V10 (ÁUDIO REAL + 4 FRAMES 640px NO GEMINI):
+    - Reprova IMEDIATAMENTE qualquer conteúdo +18, sensual/biquíni apelativo, violência, sangue, tragédia, aposta/tigrinho/slot!
+    - Exige nota >= min_score (7 ou 8), áudio compreensível em PT-BR e cena com humor/curiosidade real!
     """
-    import xml.etree.ElementTree as ET
+    from producao.gemini_client import gemini_text  # noqa: WPS433
 
-    trends_topics = []
-    hdr = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
+    cap = cv2.VideoCapture(video_path)
+    tot = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    dur = tot / fps if (tot > 0 and fps > 0) else 0.0
+    if dur < 9.0:
+        cap.release()
+        return False, {"motivo": f"curto demais ({dur:.1f}s)"}
 
+    frames_b64 = []
+    for frac in (0.12, 0.38, 0.65, 0.88):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(tot * frac))
+        ok, fr = cap.read()
+        if ok and fr is not None:
+            h, w = fr.shape[:2]
+            sc = 640.0 / max(h, w)
+            if sc < 1.0:
+                fr = cv2.resize(fr, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
+            ok_e, buf = cv2.imencode(".jpg", fr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if ok_e:
+                frames_b64.append(base64.b64encode(buf.tobytes()).decode("ascii"))
+    cap.release()
+    if len(frames_b64) < 3:
+        return False, {"motivo": "frames insuficientes"}
+
+    audio_b64 = None
+    fd, tmp_mp3 = tempfile.mkstemp(suffix=".mp3")
+    os.close(fd)
     try:
-        req = urllib.request.Request("https://trends.google.com/trending/rss?geo=BR", headers=hdr)
-        with urllib.request.urlopen(req, timeout=8) as r:
-            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
-        trends_topics.extend(
-            it.findtext("title").strip() for it in root.findall(".//item")[:8] if it.findtext("title")
+        r = subprocess.run(
+            [FFMPEG_EXE, "-y", "-t", "26", "-i", video_path, "-vn", "-ar", "16000", "-ac", "1", "-b:a", "32k", tmp_mp3],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
         )
+        if r.returncode == 0 and os.path.exists(tmp_mp3) and os.path.getsize(tmp_mp3) > 2500:
+            audio_b64 = base64.b64encode(open(tmp_mp3, "rb").read()).decode("ascii")
     except Exception:
         pass
+    finally:
+        if os.path.exists(tmp_mp3):
+            try:
+                os.remove(tmp_mp3)
+            except OSError:
+                pass
 
-    news_queries = [
-        "tiktok viral brasil humor meme",
-        "video viralizou tiktok brasil hoje",
-        "trend tiktok brasil curiosidade acontecimento",
+    if not audio_b64:
+        return False, {"motivo": "sem áudio válido"}
+
+    parts = [{"inline_data": {"mime_type": "image/jpeg", "data": b}} for b in frames_b64]
+    parts.append({"inline_data": {"mime_type": "audio/mp3", "data": audio_b64}})
+
+    prompt = (
+        f"Você é o curador do canal brasileiro 'Cortes Todo Dia' (Humor, Cortes de Podcast, Stand-up, Lives e Situações Engraçadas).\n"
+        f"Avalie este vídeo candidato ({dur:.1f}s, fonte='{source_label}', título='{raw_title[:120]}') assistindo os 4 frames e ouvindo o áudio em anexo.\n\n"
+        "Responda APENAS um objeto JSON:\n"
+        "{\n"
+        "  \"seguro_familia_sem_18\": true/false (false IMEDIATO se houver nudez, roupa íntima/biquíni sensual, conotação sexual explícita, violência, sangue, brigas reais, acidentes, tragédias, drogas ou discurso de ódio),\n"
+        "  \"sem_propaganda_ou_aposta\": true/false (false se houver jogo de slot/cassino/tigrinho/roleta, banner de aposta/Blaze/Bet, cupom patrocinado ou foto estática parada),\n"
+        "  \"idioma_br_ou_visual_universal\": true/false (true se a fala principal for em Português do Brasil OU se for reação/humor visual universal),\n"
+        "  \"nota_humor_ou_curiosidade\": 1-10 (dê >= 7 se houver piada, história engraçada, resenha divertida, susto cômico, resposta afiada ou curiosidade interessante; dê <= 5 se for sem graça ou sem contexto),\n"
+        "  \"quem_aparece\": \"nome do humorista/podcast/streamer ou descrição curta\",\n"
+        "  \"resumo_exato_da_fala_e_cena\": \"descreva em 2 frases em PT-BR exatamente o que é dito no áudio e qual é a graça/momento principal da cena\",\n"
+        f"  \"climax_sec\": número decimal entre 5.0 e {max(6.0, min(dur - 3.0, 16.0)):.1f} logo antes da piada/reação principal acontecer\n"
+        "}"
+    )
+    try:
+        v, used_m = gemini_text(
+            prompt,
+            models=["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+            json_mode=True,
+            temperature=0.2,
+            parts_extra=parts,
+        )
+        if isinstance(v, list):
+            v = v[0] if (v and isinstance(v[0], dict)) else {}
+    except Exception as err:
+        return False, {"motivo": f"erro Gemini ({err})"}
+
+    ok_safe = bool(v.get("seguro_familia_sem_18", False))
+    ok_noads = bool(v.get("sem_propaganda_ou_aposta", False))
+    ok_lang = bool(v.get("idioma_br_ou_visual_universal", False))
+    nota = int(v.get("nota_humor_ou_curiosidade", 0) or 0)
+    approved = ok_safe and ok_noads and ok_lang and nota >= min_score
+    print(
+        f"[CURADOR V10 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} br={ok_lang} nota={nota}/10 "
+        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:115]}",
+        flush=True,
+    )
+    return approved, v
+
+
+# ==============================================================================
+# CAMADA 1: YOUTUBE BRASIL (BUSCA DATA API v3 + DOWNLOAD RAPIDAPI OU RESIDENCIAL)
+# ==============================================================================
+def _download_youtube_via_rapidapi(video_id, output_path, rapidapi_key):
+    endpoints = [
+        (
+            f"https://ytstream-download-youtube-videos.p.rapidapi.com/dl?id={video_id}",
+            "ytstream-download-youtube-videos.p.rapidapi.com",
+        ),
+        (
+            f"https://youtube-media-downloader.p.rapidapi.com/v2/video/details?videoId={video_id}",
+            "youtube-media-downloader.p.rapidapi.com",
+        ),
     ]
-    news_snippets = []
-    try:
-        q = random.choice(news_queries)
-        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
-        req = urllib.request.Request(url, headers=hdr)
-        with urllib.request.urlopen(req, timeout=8) as r:
-            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
-        for it in root.findall(".//item")[:8]:
-            t = (it.findtext("title") or "").strip()
-            if t and not _is_blocked(t):
-                news_snippets.append(t)
-    except Exception:
-        pass
-
-    video_urls = []
-    handles = []
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not gemini_key:
-        sec = os.path.join(ROOT_DIR, "_render_secrets", "1_GEMINI_API_KEY.txt")
-        if os.path.exists(sec):
-            with open(sec, "r", encoding="utf-8") as f:
-                gemini_key = f.read().strip()
-
-    if gemini_key:
-        pillars = random.sample(
-            [
-                "memes e humor viral brasileiro",
-                "trends em alta no TikTok Brasil",
-                "acontecimentos curiosos e flagras divertidos no Brasil",
-                "curiosidades chocantes e ciência viral no Brasil",
-                "cortes engraçados e resenhas virais brasileiras",
-            ],
-            k=2,
-        )
-        context_hint = ", ".join((trends_topics[:4] + news_snippets[:3])[:5])
-        prompt = (
-            f"Encontre vídeos recentes e altamente virais no TikTok Brasil ligados a: "
-            f"{pillars[0]} e {pillars[1]}. "
-            f"Assuntos em alta agora no Brasil para inspiração: {context_hint}. "
-            "Retorne URLs diretas reais no formato https://www.tiktok.com/@usuario/video/ID "
-            "de qualquer criador brasileiro (memes, humor, trends, acontecimentos, curiosidades — "
-            "proibido tragédias ou crimes) e mencione os @perfis virais relevantes."
-        )
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0.4},
-        }
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    for api_url, host in endpoints:
         try:
             req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+                api_url,
+                headers={"x-rapidapi-key": rapidapi_key, "x-rapidapi-host": host, "User-Agent": ua},
             )
             with urllib.request.urlopen(req, timeout=22) as resp:
-                raw_txt = resp.read().decode("utf-8", errors="replace")
-            video_urls = list(dict.fromkeys(
-                re.findall(r"https://(?:www\.)?tiktok\.com/@[\w.-]+/video/\d+", raw_txt)
-            ))
-            raw_handles = re.findall(r"tiktok\.com/(@[\w.-]+)", raw_txt) + re.findall(r"(?<!\w)(@[a-zA-Z0-9_.]{3,28})", raw_txt)
-            bad_handles = {"@usuario", "@tiktok", "@gmail", "@gmail.com", "@youtube", "@instagram"}
-            for h in raw_handles:
-                hl = h.lower()
-                if hl not in bad_handles and hl not in handles and not hl.endswith(".com"):
-                    handles.append(hl)
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+
+            dl_url = ""
+            for fmt in (data.get("formats") or []):
+                u = fmt.get("url") or ""
+                mime = (fmt.get("mimeType") or "").lower()
+                if u and "mp4" in mime:
+                    dl_url = u
+                    if fmt.get("qualityLabel") in ("720p", "480p", "1080p"):
+                        break
+            if not dl_url:
+                for it in ((data.get("videos") or {}).get("items") or []):
+                    if it.get("url") and it.get("hasAudio"):
+                        dl_url = it["url"]
+                        break
+            if not dl_url:
+                continue
+
+            with urllib.request.urlopen(urllib.request.Request(dl_url, headers={"User-Agent": ua}), timeout=40) as dresp:
+                raw_bytes = dresp.read()
+            if len(raw_bytes) > 80_000:
+                with open(output_path, "wb") as f:
+                    f.write(raw_bytes)
+                _ensure_h264_mp4(output_path)
+                return True
         except Exception as err:
-            print(f"[HUNTER TIKTOK BR] Aviso busca aberta Gemini: {err}")
-
-    print(
-        f"[HUNTER TIKTOK BR] Descoberta aberta: {len(video_urls)} URLs diretas | "
-        f"{len(handles)} @perfis descobertos | Trends={trends_topics[:3]}"
-    )
-    return video_urls[:10], handles[:10]
+            print(f"[RAPIDAPI YT] Aviso {host} ({video_id}): {err}", flush=True)
+    return False
 
 
-def _score_tiktok_entry(e, used_ids, source_label, discovery_boost=1.0):
-    vid = str(e.get("id") or "")
-    if not vid or vid in used_ids or f"tt_{vid}" in used_ids:
+def _download_youtube_direct_or_proxy(video_id, output_path):
+    """Baixa via yt-dlp quando em IP residencial ou com YTDLP_PROXY configurado."""
+    cmd = [
+        sys.executable, "-m", "yt_dlp", "--no-warnings", "--quiet",
+        "--js-runtimes", "node,deno", "--remote-components", "ejs:github",
+        "-f", "bestvideo[height<=1280][ext=mp4]+bestaudio[ext=m4a]/best[height<=1280][ext=mp4]/best",
+        "--merge-output-format", "mp4",
+        "-o", output_path, f"https://www.youtube.com/shorts/{video_id}",
+    ]
+    proxy = (os.environ.get("YTDLP_PROXY") or "").strip()
+    if proxy:
+        cmd[4:4] = ["--proxy", proxy]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=50)
+    if r.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 80_000:
+        _ensure_h264_mp4(output_path)
+        return True
+    return False
+
+
+def _hunt_youtube_humor_br(output_path, used_ids):
+    rapid_key = _get_secret("RAPIDAPI_KEY", "RAPIDAPI_KEY.txt")
+    is_cloud = os.environ.get("GITHUB_ACTIONS") == "true"
+    has_proxy = bool((os.environ.get("YTDLP_PROXY") or "").strip())
+
+    # Na nuvem sem RapidAPI e sem Proxy, não tenta yt-dlp direto no YouTube (Azure IP é bloqueado)
+    if is_cloud and not rapid_key and not has_proxy:
         return None
-    title = (e.get("title") or e.get("description") or "").strip()
-    if _is_blocked(title) or _looks_non_brazilian({"title": title, "description": e.get("description") or ""}):
-        return None
-    dur = e.get("duration") or 0
-    if dur and not (10 <= dur <= 56):
-        return None
-    v = int(e.get("view_count") or 0)
-    if v and v < 25_000 and discovery_boost <= 1.0:
-        return None
 
-    vpd, age = _views_per_day(e)
-    if age < 9000 and age > 45:
-        return None
-    if vpd <= 0:
-        vpd = float(v or 50_000) / max(age if age < 9000 else 5.0, 1.0)
-        age = age if age < 9000 else 5.0
-
-    recency_bonus = 3.5 if age <= 3.0 else (2.1 if age <= 7.0 else (1.25 if age <= 15.0 else 0.7))
-    dur_bonus = 1.30 if 12 <= dur <= 34 else 1.0
-    score = max(vpd, 10_000.0) * recency_bonus * dur_bonus * discovery_boost
-    return (score, v, vpd, age, source_label, e)
-
-
-def _hunt_tiktok_viral(output_path, used_ids):
-    """
-    Minera vídeos virais brasileiros NO TIKTOK abrangendo memes, humor, trends em alta,
-    acontecimentos e curiosidades — combinando busca aberta canal-agnóstica + pool multi-nichos.
-    """
-    import yt_dlp
-
-    print("[HUNTER TIKTOK BR] Minerando virais em alta no TikTok (memes, humor, trends, acontecimentos, curiosidades)...")
-    open_urls, open_handles = _discover_open_tiktok_signals()
-
-    flat_opts = {
-        "quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
-        "ignoreerrors": True, "skip_download": True, "playlistend": 8,
-    }
-    info_opts = {
-        "quiet": True, "no_warnings": True, "ignoreerrors": True, "skip_download": True,
-    }
-
-    # Seleciona perfis balanceados entre TODOS os nichos + perfis descobertos dinamicamente
-    sampled_creators = list(open_handles[:4])
-    for niche_handles in TIKTOK_NICHE_POOLS.values():
-        picks = random.sample(niche_handles, k=min(2, len(niche_handles)))
-        for p in picks:
-            if p not in sampled_creators:
-                sampled_creators.append(p)
-    random.shuffle(sampled_creators)
-
-    candidates = []
-    seen_vids = set()
-
-    if open_urls:
-        with yt_dlp.YoutubeDL(info_opts) as ydl_one:
-            for u in open_urls[:6]:
-                try:
-                    info = ydl_one.extract_info(u, download=False)
-                    if not info:
-                        continue
-                    scored = _score_tiktok_entry(info, used_ids, "TikTok Busca Aberta", discovery_boost=1.6)
-                    if scored and str(info.get("id")) not in seen_vids:
-                        seen_vids.add(str(info.get("id")))
-                        candidates.append(scored)
-                except Exception:
-                    pass
-
-    with yt_dlp.YoutubeDL(flat_opts) as ydl:
-        for creator in sampled_creators[:10]:
+    yt_tok = None
+    try:
+        from uploader import get_youtube_access_token  # noqa: WPS433
+        for idx in (1, 2, 3):
             try:
-                res = ydl.extract_info(f"https://www.tiktok.com/{creator}", download=False) or {}
-                for e in (res.get("entries") or []):
-                    vid = str(e.get("id") or "")
-                    if not vid or vid in seen_vids:
-                        continue
-                    scored = _score_tiktok_entry(e, used_ids, f"TikTok {creator}", discovery_boost=1.0)
-                    if scored:
-                        seen_vids.add(vid)
-                        candidates.append(scored)
-            except Exception as err:
-                print(f"[HUNTER TIKTOK BR] Aviso {creator}: {err}")
+                yt_tok = get_youtube_access_token(idx)
+                if yt_tok:
+                    break
+            except Exception:
+                pass
+    except Exception:
+        pass
+    if not yt_tok:
+        return None
 
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    for score, v, vpd, age, src_label, e in candidates[:14]:
-        u = e.get("url") or e.get("webpage_url")
-        if not u:
+    q = random.choice(YOUTUBE_HUMOR_QUERIES)
+    print(f"[HUNTER V10 YOUTUBE BR] Buscando cortes virais via YouTube Data API: '{q}'...", flush=True)
+    s_url = "https://www.googleapis.com/youtube/v3/search?" + urllib.parse.urlencode({
+        "part": "snippet",
+        "q": q,
+        "type": "video",
+        "videoDuration": "short",
+        "regionCode": "BR",
+        "relevanceLanguage": "pt",
+        "maxResults": 22,
+        "order": "relevance",
+    })
+    try:
+        s_data = json.loads(urllib.request.urlopen(urllib.request.Request(s_url, headers={"Authorization": f"Bearer {yt_tok}"}), timeout=20).read())
+        vids = [
+            it["id"]["videoId"]
+            for it in s_data.get("items", [])
+            if it.get("id", {}).get("videoId") and it["id"]["videoId"] not in used_ids and f"yt_{it['id']['videoId']}" not in used_ids
+        ]
+        if not vids:
+            return None
+        d_url = "https://www.googleapis.com/youtube/v3/videos?" + urllib.parse.urlencode({
+            "part": "snippet,contentDetails,statistics",
+            "id": ",".join(vids[:22]),
+        })
+        d_data = json.loads(urllib.request.urlopen(urllib.request.Request(d_url, headers={"Authorization": f"Bearer {yt_tok}"}), timeout=20).read())
+    except Exception as err:
+        print(f"[HUNTER YT API] Aviso busca '{q}': {err}", flush=True)
+        return None
+
+    cands = []
+    for it in d_data.get("items", []):
+        vid = it["id"]
+        sn = it.get("snippet", {})
+        cd = it.get("contentDetails", {})
+        st = it.get("statistics", {})
+        if cd.get("contentRating"):
             continue
-        vid = str(e["id"])
-        title = (e.get("title") or e.get("description") or f"Viral {src_label}").strip()
-        print(f"[HUNTER TIKTOK BR] Baixando ({src_label}): {title[:65]} | {v:,} views | {age:.1f}d | {vpd:,.0f} v/d")
+        title = sn.get("title", "")
+        if _is_blocked(title):
+            continue
+        dur = _parse_iso_duration(cd.get("duration", ""))
+        views = int(st.get("viewCount") or 0)
+        if not (12 <= dur <= 52) or views < 25_000:
+            continue
+        cands.append((views, vid, title, sn.get("channelTitle", "YouTube BR"), sn.get("description", ""), dur))
+
+    cands.sort(key=lambda x: x[0], reverse=True)
+    top_slice = cands[:8]
+    random.shuffle(top_slice)
+
+    for views, vid, title, ch_title, desc, dur in top_slice[:5]:
         if os.path.exists(output_path):
             os.remove(output_path)
-        dl_opts = {
-            "outtmpl": output_path, "ffmpeg_location": FFMPEG_EXE,
-            "merge_output_format": "mp4", "quiet": True, "no_warnings": True,
-        }
-        try:
-            with yt_dlp.YoutubeDL(dl_opts) as ydl_dl:
-                ydl_dl.download([u])
-            if os.path.exists(output_path) and os.path.getsize(output_path) > 50_000:
-                _ensure_h264_mp4(output_path)
+        dl_ok = False
+        if rapid_key:
+            dl_ok = _download_youtube_via_rapidapi(vid, output_path, rapid_key)
+        if not dl_ok and (not is_cloud or has_proxy):
+            dl_ok = _download_youtube_direct_or_proxy(vid, output_path)
+        if dl_ok:
+            ok_v, v_meta = _validate_humor_clip_gemini(output_path, ch_title, title, min_score=8)
+            if ok_v:
                 return {
-                    "id": f"tt_{vid}",
-                    "source": src_label,
+                    "id": f"yt_{vid}",
+                    "source": ch_title,
                     "title": title,
-                    "description": (e.get("description") or title)[:800],
-                    "duration": e.get("duration") or 25,
-                    "views": int(v),
-                    "views_per_day": int(vpd),
-                    "age_days": round(age, 1),
-                    "outlier_score": round(min(5.0, vpd / 50_000.0), 2),
-                    "url": u,
+                    "description": desc[:600],
+                    "duration": dur,
+                    "views": views,
+                    "views_per_day": max(10_000, views // 7),
+                    "age_days": 4.0,
+                    "outlier_score": 4.3,
+                    "url": f"https://www.youtube.com/shorts/{vid}",
                     "path": output_path,
+                    "curator": v_meta,
                 }
-        except Exception as err:
-            print(f"[HUNTER TIKTOK BR] Falhou download ({err}), próximo...")
     return None
 
 
-def _hunt_tiktok_curated(output_path, used_ids):
-    return _hunt_tiktok_viral(output_path, used_ids)
+# ==============================================================================
+# CAMADA 2: TWITCH CLIPS BR — TOP STREAMERS DE HUMOR/RESENHA + SÓ NA CONVERSA
+# ==============================================================================
+def _hunt_twitch_humor_br(output_path, used_ids):
+    import requests
+
+    print("[HUNTER V10 TWITCH BR] Buscando cortes virais dos maiores streamers brasileiros + Só na Conversa...", flush=True)
+    hdr = {"Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json"}
+    gql_user = """
+    query($login: String!, $period: ClipsPeriod!) {
+      user(login: $login) {
+        displayName
+        clips(first: 10, criteria: { period: $period }) {
+          edges { node { slug title url viewCount durationSeconds } }
+        }
+      }
+    }
+    """
+    gql_game = """
+    query($name: String!, $period: ClipsPeriod!) {
+      game(name: $name) {
+        clips(first: 35, criteria: { period: $period, languages: [PT] }) {
+          edges { node { slug title url viewCount durationSeconds broadcaster { displayName } } }
+        }
+      }
+    }
+    """
+
+    cands, seen = [], set()
+    sampled_logins = random.sample(TWITCH_BR_CREATORS, k=min(8, len(TWITCH_BR_CREATORS)))
+    for login in sampled_logins:
+        for period in ("LAST_DAY", "LAST_WEEK"):
+            try:
+                r = requests.post("https://gql.twitch.tv/gql", headers=hdr, json={"query": gql_user, "variables": {"login": login, "period": period}}, timeout=12).json()
+                u_obj = (r.get("data") or {}).get("user") or {}
+                dname = u_obj.get("displayName") or login
+                for e in ((u_obj.get("clips") or {}).get("edges") or []):
+                    n = e.get("node") or {}
+                    slug = n.get("slug") or ""
+                    title = (n.get("title") or "").strip()
+                    dur = int(n.get("durationSeconds") or 0)
+                    views = int(n.get("viewCount") or 0)
+                    if not slug or slug in seen or f"tw_{slug}" in used_ids or slug in used_ids:
+                        continue
+                    if not (13 <= dur <= 50) or views < 150 or _is_blocked(title):
+                        continue
+                    seen.add(slug)
+                    cands.append({"slug": slug, "title": title, "url": n.get("url") or f"https://clips.twitch.tv/{slug}", "views": views, "dur": dur, "ch": dname})
+            except Exception:
+                pass
+
+    try:
+        rg = requests.post("https://gql.twitch.tv/gql", headers=hdr, json={"query": gql_game, "variables": {"name": "Just Chatting", "period": "LAST_DAY"}}, timeout=12).json()
+        for e in ((((rg.get("data") or {}).get("game") or {}).get("clips") or {}).get("edges") or []):
+            n = e.get("node") or {}
+            slug = n.get("slug") or ""
+            title = (n.get("title") or "").strip()
+            dur = int(n.get("durationSeconds") or 0)
+            views = int(n.get("viewCount") or 0)
+            ch = ((n.get("broadcaster") or {}).get("displayName") or "Live BR").strip()
+            if not slug or slug in seen or f"tw_{slug}" in used_ids or slug in used_ids:
+                continue
+            if not (13 <= dur <= 50) or views < 200 or _is_blocked(title):
+                continue
+            seen.add(slug)
+            cands.append({"slug": slug, "title": title, "url": n.get("url") or f"https://clips.twitch.tv/{slug}", "views": views, "dur": dur, "ch": ch})
+    except Exception:
+        pass
+
+    cands.sort(key=lambda x: x["views"], reverse=True)
+    top_pool = cands[:16]
+    random.shuffle(top_pool)
+
+    for c in top_pool[:10]:
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        r_dl = subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--no-warnings", "--quiet", "-f", "best[height<=720][ext=mp4]/best", "-o", output_path, c["url"]],
+            capture_output=True, text=True, timeout=45,
+        )
+        if r_dl.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 80_000:
+            try:
+                _ensure_h264_mp4(output_path)
+                ok_v, v_meta = _validate_humor_clip_gemini(output_path, f"Live {c['ch']}", c["title"], min_score=7)
+                if ok_v:
+                    return {
+                        "id": f"tw_{c['slug']}",
+                        "source": c["ch"],
+                        "title": c["title"],
+                        "description": f"Corte da live de {c['ch']}: {c['title']}",
+                        "duration": c["dur"],
+                        "views": c["views"],
+                        "views_per_day": max(5_000, c["views"]),
+                        "age_days": 1.0,
+                        "outlier_score": 4.2,
+                        "url": c["url"],
+                        "path": output_path,
+                        "curator": v_meta,
+                    }
+            except Exception as err:
+                print(f"[HUNTER TWITCH BR] Erro processando {c['slug']}: {err}", flush=True)
+    return None
+
+
+# ==============================================================================
+# CAMADA 3: BUSCA DIRETA DE URLs DE VÍDEO DO TIKTOK BRASIL (VIA DUCKDUCKGO HTML)
+# ==============================================================================
+def _hunt_tiktok_direct_search(output_path, used_ids):
+    import yt_dlp
+
+    q = random.choice([
+        'site:tiktok.com "corte" ("podpah" OR "ticaracaticast" OR "defante" OR "achismos")',
+        'site:tiktok.com ("afonso padilha" OR "bruna louise" OR "igor guimaraes" OR "thiago ventura") stand up',
+        'site:tiktok.com "porta dos fundos" OR "rafael portugal" humor',
+    ])
+    print(f"[HUNTER V10 TIKTOK SEARCH] Buscando URLs diretas de cortes: {q}...", flush=True)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    urls = []
+    try:
+        ddg_url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q})
+        req = urllib.request.Request(ddg_url, headers={"User-Agent": ua})
+        raw_html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", "ignore")
+        decoded = urllib.parse.unquote(raw_html)
+        urls = list(dict.fromkeys(re.findall(r"https://(?:www\.)?tiktok\.com/@[\w.-]+/video/\d+", decoded)))
+    except Exception as err:
+        print(f"[HUNTER TIKTOK SEARCH] Aviso DDG: {err}", flush=True)
+
+    random.shuffle(urls)
+    for u in urls[:8]:
+        vid_m = re.search(r"/video/(\d+)", u)
+        vid = vid_m.group(1) if vid_m else ""
+        if not vid or f"tt_{vid}" in used_ids or vid in used_ids:
+            continue
+        user_m = re.search(r"tiktok\.com/(@[\w.-]+)/", u)
+        src_label = user_m.group(1) if user_m else "TikTok BR"
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        dl_opts = {"outtmpl": output_path, "ffmpeg_location": FFMPEG_EXE, "merge_output_format": "mp4", "quiet": True, "no_warnings": True}
+        try:
+            with yt_dlp.YoutubeDL(dl_opts) as ydl_dl:
+                info = ydl_dl.extract_info(u, download=True) or {}
+            title = (info.get("title") or info.get("description") or f"Corte {src_label}").strip()
+            if _is_blocked(title):
+                continue
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 80_000:
+                _ensure_h264_mp4(output_path)
+                ok_v, v_meta = _validate_humor_clip_gemini(output_path, src_label, title, min_score=8)
+                if ok_v:
+                    return {
+                        "id": f"tt_{vid}",
+                        "source": src_label,
+                        "title": title,
+                        "description": (info.get("description") or title)[:600],
+                        "duration": info.get("duration") or 24,
+                        "views": int(info.get("view_count") or 50_000),
+                        "views_per_day": 25_000,
+                        "age_days": 3.0,
+                        "outlier_score": 4.0,
+                        "url": u,
+                        "path": output_path,
+                        "curator": v_meta,
+                    }
+        except Exception as err:
+            print(f"[HUNTER TIKTOK SEARCH] Falha em {u[-24:]}: {err}", flush=True)
+    return None
 
 
 def hunt_viral_video(output_path=None, max_age_days=15):
     """
-    Minera Shorts BRASILEIROS em alta de trends (estilo TikTok/Reels), humor,
-    influenciadores e curiosidades atuais, ranqueando por velocidade viral (views/dia)
-    e outlier score.
+    HUNTER V10.1 — HUMOR, CORTES DE PODCASTS/STAND-UP & LIVES BR (100% NUVEM / CUSTO R$ 0):
+    1) YouTube Brasil (via Data API v3 + RapidAPI na nuvem / yt-dlp em IP residencial)
+    2) TikTok Brasil URLs diretas de Cortes & Stand-up (DuckDuckGo HTML + yt-dlp)
+    3) Twitch Clips BR Top Criadores (Alanzoka, Cellbit, Orochi, Mount, Gaules, Calango, Felps + Só na Conversa)
     """
     if output_path is None:
         output_path = os.path.join(TEMP_DIR, "viral_raw.mp4")
 
-    import yt_dlp
-
     used_ids = set(load_history().get("used_ids", []))
-    tt_res = _hunt_tiktok_viral(output_path, used_ids)
-    if tt_res:
-        return tt_res
+    is_cloud = os.environ.get("GITHUB_ACTIONS") == "true"
+    has_rapid = bool(_get_secret("RAPIDAPI_KEY", "RAPIDAPI_KEY.txt"))
 
-    hdrs = {"Accept-Language": "pt-BR,pt;q=0.9"}
-    flat_opts = {
-        "quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
-        "ignoreerrors": True, "skip_download": True, "playlistend": 12,
-        "http_headers": hdrs,
-    }
-    full_opts = {
-        "quiet": True, "no_warnings": True, "ignoreerrors": True,
-        "skip_download": True, "http_headers": hdrs,
-    }
+    if not is_cloud or has_rapid:
+        # Prioriza YouTube Cortes/Stand-up BR e alterna com TikTok/Twitch para variedade!
+        sources = [_hunt_youtube_humor_br, _hunt_tiktok_direct_search, _hunt_twitch_humor_br]
+    else:
+        pair = [_hunt_tiktok_direct_search, _hunt_twitch_humor_br]
+        random.shuffle(pair)
+        sources = pair
 
-    feeds = [(f"https://www.youtube.com/hashtag/{tag}/shorts", f"#{tag}", True) for tag in BR_HASHTAG_FEEDS]
-    feeds += [(f"https://www.youtube.com/{ch}/shorts", ch, False) for ch in SOURCE_CHANNELS]
-    random.shuffle(feeds)
-
-    candidates = []
-    seen_cand = set()
-    with yt_dlp.YoutubeDL(flat_opts) as ydl_flat:
-        for url, label, is_tag in feeds[:16]:
-            info = ydl_flat.extract_info(url, download=False) or {}
-            es = [e for e in (info.get("entries") or []) if e and e.get("id")]
-            if not es:
-                continue
-            views = sorted((e.get("view_count") or 0) for e in es)
-            median = max(1, views[len(views) // 2])
-            for e in es:
-                vid = e["id"]
-                if vid in used_ids or vid in seen_cand or _is_blocked(e.get("title")):
-                    continue
-                v = e.get("view_count") or 0
-                if v < 50_000:
-                    continue
-                seen_cand.add(vid)
-                e["_outlier"] = min(5.0, v / median)
-                e["_source"] = label
-                e["_tag_bonus"] = 1.25 if is_tag else 1.0
-                candidates.append(e)
-            print(f"[HUNTER BR] {label}: {len(es)} shorts, mediana {median:,}")
-
-    # Ordena candidatos dando prioridade a alto alcance + outlier
-    candidates.sort(key=lambda x: ((x.get("view_count") or 0) * x["_outlier"] * x["_tag_bonus"]), reverse=True)
-
-    scored = []
-    fallback_scored = []
-    top_candidates = candidates[:50]
-    api_meta = _fetch_videos_metadata_api([c["id"] for c in top_candidates])
-    cookie_file = _get_youtube_cookies_file()
-    if cookie_file:
-        full_opts["cookiefile"] = cookie_file
-        print("[HUNTER BR] Cookies autenticados carregados para download.")
-
-    ydl_full = yt_dlp.YoutubeDL(full_opts) if not api_meta else None
-    try:
-        for e in top_candidates:
-            full = api_meta.get(e["id"])
-            if not full and ydl_full:
-                full = ydl_full.extract_info(f"https://www.youtube.com/watch?v={e['id']}", download=False)
-            if not full or _is_blocked(full.get("title")):
-                continue
-            if _looks_non_brazilian(full):
-                continue
-            dur = full.get("duration") or 0
-            if not (10 <= dur <= 55):
-                continue
-            vpd, age = _views_per_day(full)
-            full["_outlier"] = e["_outlier"]
-            full["_source"] = e["_source"]
-            # Prioridade máxima para trends quentes das últimas 24h-72h + duração ágil (12-34s)
-            recency_bonus = 3.2 if age <= 3.0 else (1.8 if age <= 7.0 else (1.1 if age <= 15.0 else 0.7))
-            dur_bonus = 1.25 if 12 <= dur <= 34 else 1.0
-            score = vpd * (0.5 + min(e["_outlier"], 4.0)) * e["_tag_bonus"] * recency_bonus * dur_bonus
-            item = (score, vpd, age, full)
-            if age <= max_age_days:
-                scored.append(item)
-            elif age <= 45:
-                fallback_scored.append(item)
-    finally:
-        if ydl_full:
-            ydl_full.close()
-
-    scored.sort(key=lambda x: x[0], reverse=True)
-    fallback_scored.sort(key=lambda x: x[0], reverse=True)
-    ordered_pool = scored + fallback_scored
-
-    for _, vpd, age, full in ordered_pool:
-        vid_id = full["id"]
-        print(f"[HUNTER BR] Selecionado ({full.get('_source')}): {full.get('title')} | "
-              f"{full.get('view_count'):,} views | {age:.1f} dias | {vpd:,.0f} views/dia")
-        if os.path.exists(output_path):
-            os.remove(output_path)
-        dl_opts = {
-            "format": "bestvideo[height<=1920][vcodec^=avc]+bestaudio[acodec^=mp4a]/bestvideo[height<=1920][vcodec!^=av01]+bestaudio/bestvideo[height<=1920]+bestaudio/best",
-            "outtmpl": output_path, "ffmpeg_location": FFMPEG_EXE,
-            "merge_output_format": "mp4", "quiet": True, "no_warnings": True,
-        }
-        if cookie_file:
-            dl_opts["cookiefile"] = cookie_file
+    for fn in sources:
         try:
-            with yt_dlp.YoutubeDL(dl_opts) as ydl_dl:
-                ydl_dl.download([full["webpage_url"]])
+            res = fn(output_path, used_ids)
+            if res and os.path.exists(res["path"]):
+                curator = res.get("curator") or {}
+                res["research_brief"] = {
+                    "theme": "humor_br",
+                    "exact_clip_description": curator.get("resumo_exato_da_fala_e_cena") or res["title"],
+                    "clip_channel": curator.get("quem_aparece") or res["source"],
+                    "climax_sec": curator.get("climax_sec"),
+                    "recent_titles": get_recent_published_titles(35),
+                }
+                return res
         except Exception as err:
-            print(f"[HUNTER BR] Falhou download ({err}), próximo...")
-            continue
-        if os.path.exists(output_path) and os.path.getsize(output_path) > 50_000:
-            _ensure_h264_mp4(output_path)
-            return {
-                "id": vid_id,
-                "source": full.get("_source", ""),
-                "title": full.get("title", ""),
-                "description": (full.get("description") or "")[:800],
-                "duration": full.get("duration", 25),
-                "views": full.get("view_count", 0),
-                "views_per_day": int(vpd),
-                "age_days": round(age, 1),
-                "outlier_score": round(full.get("_outlier", 1.0), 2),
-                "url": full["webpage_url"],
-                "path": output_path,
-            }
+            print(f"[HUNTER V10] Aviso em {fn.__name__}: {err}", flush=True)
 
-    raise RuntimeError("Nenhum viral brasileiro recente encontrado.")
+    raise RuntimeError("Nenhum corte de humor/entretenimento brasileiro aprovado na curadoria V10 nesta rodada.")
 
 
 if __name__ == "__main__":
