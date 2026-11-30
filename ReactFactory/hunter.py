@@ -297,10 +297,15 @@ def _download_youtube_via_rapidapi(video_id, output_path, rapidapi_key):
             "ytstream-download-youtube-videos.p.rapidapi.com",
         ),
         (
+            f"https://yt-api.p.rapidapi.com/dl?id={video_id}",
+            "yt-api.p.rapidapi.com",
+        ),
+        (
             f"https://youtube-media-downloader.p.rapidapi.com/v2/video/details?videoId={video_id}",
             "youtube-media-downloader.p.rapidapi.com",
         ),
     ]
+    random.shuffle(endpoints)  # Distribui entre as 3 APIs gratuitas (300 + 300 + 100 = 700 downloads grátis/mês!)
     ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
     for api_url, host in endpoints:
         try:
