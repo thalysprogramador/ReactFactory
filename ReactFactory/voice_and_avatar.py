@@ -227,13 +227,35 @@ def generate_realistic_voice(text, output_wav_path, style_hint=None):
 
 def generate_consistent_voices(texts_by_key, output_paths_by_key):
     """
-    Gera todas as falas dos Shorts usando EXATAMENTE A MESMA VOZ HUMANA DO VÍDEO LONGO
-    (gemini-3.8-flash-tts, voz 'Orus', masterizada a -14.5 LUFS).
-    Prioridade: Gemini 3.8 Flash TTS (Orus) -> Chatterbox PT-BR -> Edge-TTS AntonioNeural.
+    Gera todas as falas dos Shorts 100% uniformes (mesma voz em todos os blocos, masterizada a -14.5 LUFS):
+    Prioridade V10 (escolha do usuário):
+    1) Voz clonada do usuário (`voice_ref_ptbr.wav` no Chatterbox Multilingual PT-BR)
+    2) Fallback uniforme: Gemini 3.8 Flash TTS (voz 'Orus')
+    3) Fallback final: Edge-TTS AntonioNeural
     """
     keys = list(texts_by_key.keys())
 
-    # 1. Prioridade Máxima: Gemini 3.8 Flash TTS (voz Orus — idêntica ao Vídeo Longo!)
+    # 1. Prioridade Máxima: Voz clonada PT-BR do próprio usuário (Chatterbox Multilingual)
+    raw_cb = {}
+    cb_ok = True
+    for k in keys:
+        rw = output_paths_by_key[k] + ".cb.wav"
+        if not _call_chatterbox_hf(texts_by_key[k], rw, seed=42, exaggeration=0.58):
+            cb_ok = False
+            break
+        raw_cb[k] = rw
+    if cb_ok:
+        for k in keys:
+            _master_voice_wav(raw_cb[k], output_paths_by_key[k])
+            if os.path.exists(raw_cb[k]):
+                os.remove(raw_cb[k])
+            print(f"[VOICE V10] Sua voz clonada (Chatterbox PT-BR) uniforme [{k}]: {output_paths_by_key[k]} ({get_audio_duration(output_paths_by_key[k]):.2f}s)", flush=True)
+        return "chatterbox"
+    for p in raw_cb.values():
+        if os.path.exists(p):
+            os.remove(p)
+
+    # 2. Fallback Uniforme: Gemini 3.8 Flash TTS (voz Orus)
     gemini_key = get_secret("GEMINI_API_KEY", "1_GEMINI_API_KEY.txt")
     if gemini_key:
         raw_files = {}
@@ -253,32 +275,12 @@ def generate_consistent_voices(texts_by_key, output_paths_by_key):
                 _master_voice_wav(raw_files[k], output_paths_by_key[k])
                 if os.path.exists(raw_files[k]):
                     os.remove(raw_files[k])
-                print(f"[VOICE] Gemini 3.8 TTS (Orus) uniforme [{k}]: {output_paths_by_key[k]} ({get_audio_duration(output_paths_by_key[k]):.2f}s)")
+                print(f"[VOICE V10] Gemini 3.8 TTS (Orus) uniforme [{k}]: {output_paths_by_key[k]} ({get_audio_duration(output_paths_by_key[k]):.2f}s)", flush=True)
             return "gemini-3.8-flash-tts"
 
         for p in raw_files.values():
             if os.path.exists(p):
                 os.remove(p)
-
-    # 2. Fallback: Chatterbox Multilingual PT-BR
-    raw_cb = {}
-    cb_ok = True
-    for k in keys:
-        rw = output_paths_by_key[k] + ".cb.wav"
-        if not _call_chatterbox_hf(texts_by_key[k], rw, seed=42, exaggeration=0.58):
-            cb_ok = False
-            break
-        raw_cb[k] = rw
-    if cb_ok:
-        for k in keys:
-            _master_voice_wav(raw_cb[k], output_paths_by_key[k])
-            if os.path.exists(raw_cb[k]):
-                os.remove(raw_cb[k])
-            print(f"[VOICE] Chatterbox humano uniforme [{k}]: {output_paths_by_key[k]} ({get_audio_duration(output_paths_by_key[k]):.2f}s)")
-        return "chatterbox"
-    for p in raw_cb.values():
-        if os.path.exists(p):
-            os.remove(p)
 
     print("[VOICE] Padronizando 100% das falas em Edge-TTS Neural...")
 
