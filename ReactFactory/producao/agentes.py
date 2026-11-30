@@ -753,7 +753,7 @@ AUDITE RIGOROSAMENTE ESTES 6 CRITÉRIOS (ZERO TOLERÂNCIA A +18 OU SPAM!):
 2. `abertura_limpa_sem_logo_ou_cartela`: Os frames #1 e #2 já começam direto na pessoa/cena real do corte em movimento (sem tela preta nem cartela parada)?
 3. `sem_cenas_repetidas_ou_estaticas`: Um corte contínuo de podcast/stand-up/conversa com pessoas falando e gesticulando é 100% NORMAL e APROVADO (`true`). Marque `false` APENAS se a imagem inteira ficar congelada como uma foto estática do início ao fim.
 4. `coerencia_visual_com_roteiro`: A cena mostrada nos frames tem relação real com o título e o comentário narrado?
-5. `qualidade_visual_e_legendas`: Enquadramento vertical limpo e legendas legíveis na tela?
+5. `qualidade_visual_e_legendas`: `true` SOMENTE se o enquadramento estiver limpo, SEM textos sobrepostos/colidindo no topo e SEM lista numerada '1. 2. 3. 4. 5. / Top 5' ou @marca_dagua gigante de outro canal de edição!
 6. `potencial_retencao_elite`: Nota de 0 a 100 para retenção no Feed de Shorts.
 
 Responda APENAS um objeto JSON:
