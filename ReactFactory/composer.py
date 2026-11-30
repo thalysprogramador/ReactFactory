@@ -185,7 +185,9 @@ def fit_widescreen_cinematic(frame, target_w=1080, target_h=1920, zoom=1.0, pan_
     """
     h, w = frame.shape[:2]
     if w <= h * 1.05:
-        return crop_resize(frame, target_w, target_h, zoom=1.0, pan_x=0.0)
+        # Vídeo já vertical (9:16 TikTok/Reels/Shorts): aplica reframe transformativo suave (min 1.045x)
+        # limpando marcas d'água de borda e mantendo movimento orgânico de câmera!
+        return crop_resize(frame, target_w, target_h, zoom=max(1.045, zoom), pan_x=pan_x)
 
     # 1. Fundo ambiente desfocado com atmosfera do jogo
     bg_small = cv2.resize(frame, (180, 320), interpolation=cv2.INTER_AREA)
@@ -364,8 +366,8 @@ def compose_react_short(
 
     viral_reader = VideoClipReader(viral_video_path, max_dim=1440, compress=True)
 
-    headline = script_data.get("headline_top", "DAVY JONES E BISTECONE NO GTA 6!")
-    source_badge = script_data.get("source_badge", "AO VIVO // CORTES GTA 6")
+    headline = script_data.get("headline_top", "OLHA ESSA RESPOSTA!")
+    source_badge = script_data.get("source_badge", "")
     hook_words = script_data.get("hook_text", "").split()
     inter_words = script_data.get("interrupt_text", "").split()
     outro_words = script_data.get("outro_text", "").split()
@@ -394,7 +396,7 @@ def compose_react_short(
             teaser_t = min(max_viral_use - 0.1, max(0.0, inter_sec - 1.6) + t * 0.65)
             v_frame = viral_reader.get_frame_at(teaser_t, loop=False)
             canvas = fit_widescreen_cinematic(
-                v_frame, 1080, 1920, zoom=1.01 + 0.02 * prog, pan_x=0.06 * math.sin(t * 1.4)
+                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog, pan_x=0.05 * math.sin(t * 1.4)
             )
             caption_str, active_word_idx = get_active_chunk(hook_words, prog)
 
@@ -403,14 +405,16 @@ def compose_react_short(
             prog_p1 = v_t / max(0.1, part1_dur)
             v_frame = viral_reader.get_frame_at(v_t, loop=False)
             canvas = fit_widescreen_cinematic(
-                v_frame, 1080, 1920, zoom=1.00 + 0.025 * prog_p1, pan_x=0.08 * math.sin(v_t * 0.8)
+                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog_p1, pan_x=0.06 * math.sin(v_t * 0.8)
             )
 
         elif t < t_inter_end:
+            # PAUSA DRAMÁTICA TRANSFORMATIVA V10: slow-motion + zoom progressivo de foco antes do clímax!
             inter_t = t - t_part1_end
             prog = inter_t / max(0.1, inter_dur)
-            v_frame = viral_reader.get_frame_at(inter_sec + inter_t * 0.55, loop=True)
-            canvas = fit_widescreen_cinematic(v_frame, 1080, 1920, zoom=1.015 + 0.02 * prog)
+            v_frame = viral_reader.get_frame_at(inter_sec + inter_t * 0.22, loop=False)
+            canvas = fit_widescreen_cinematic(v_frame, 1080, 1920, zoom=1.075 + 0.055 * prog)
+            canvas = np.clip(canvas.astype(np.float32) * 0.90, 0, 255).astype(np.uint8)
             caption_str, active_word_idx = get_active_chunk(inter_words, prog)
 
         else:
@@ -419,7 +423,7 @@ def compose_react_short(
             v_t = inter_sec + part2_t
             v_frame = viral_reader.get_frame_at(v_t, loop=False)
             canvas = fit_widescreen_cinematic(
-                v_frame, 1080, 1920, zoom=1.01 + 0.025 * prog_p2, pan_x=-0.07 * math.sin(part2_t * 0.8)
+                v_frame, 1080, 1920, zoom=1.045 + 0.025 * prog_p2, pan_x=-0.06 * math.sin(part2_t * 0.8)
             )
 
             time_left = t_total - t
