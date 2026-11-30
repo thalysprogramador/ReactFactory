@@ -250,9 +250,10 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
         "{\n"
         "  \"seguro_familia_sem_18\": true/false (false IMEDIATO se houver nudez, roupa íntima/biquíni sensual, conotação sexual explícita, violência, sangue, brigas reais, acidentes, tragédias, drogas ou discurso de ódio),\n"
         "  \"sem_propaganda_ou_aposta\": true/false (false se houver jogo de slot/cassino/tigrinho/roleta, banner de aposta/Blaze/Bet, cupom patrocinado ou foto estática parada),\n"
-        "  \"video_limpo_sem_edicao_alheia\": true/false (false IMEDIATO se o vídeo já for uma compilação 'Top 5 / Ranking 1. 2. 3. 4. 5.' de outro canal de cortes, se tiver título gigante fixo queimado no topo da tela ou @marca_dagua grande de página de terceiros! Queremos APENAS 1 corte/cena limpa original!),\n"
+        "  \"sem_gameplay_de_jogo\": true/false (false IMEDIATO se a tela mostrar gameplay/menu de videogame como GTA, CS, Valorant, LoL, Minecraft etc.! Queremos SOMENTE humor da vida real, cortes de podcast, stand-up comedy, entrevistas, conversas/resenhas em câmera cheia ou situações engraçadas reais!),\n"
+        "  \"video_limpo_sem_edicao_alheia\": true/false (false IMEDIATO se o vídeo já for compilação 'Top 5 / Ranking 1. 2. 3.' de outro canal, tiver título gigante fixo queimado no topo ou @marca_dagua grande de terceiros),\n"
         "  \"idioma_br_ou_visual_universal\": true/false (true se a fala principal for em Português do Brasil OU se for reação/humor visual universal),\n"
-        "  \"nota_humor_ou_curiosidade\": 1-10 (dê >= 7 se houver piada, história engraçada, resenha divertida, susto cômico, resposta afiada ou curiosidade interessante; dê <= 5 se for sem graça ou sem contexto),\n"
+        "  \"nota_humor_ou_curiosidade\": 1-10 (dê >= 7 se houver piada, história engraçada, resenha divertida, resposta afiada ou situação cômica real; dê <= 5 se for sem graça),\n"
         "  \"quem_aparece\": \"nome do humorista/podcast/streamer ou descrição curta\",\n"
         "  \"resumo_exato_da_fala_e_cena\": \"descreva em 2 frases em PT-BR exatamente o que é dito no áudio e qual é a graça/momento principal da cena\",\n"
         f"  \"climax_sec\": número decimal entre 5.0 e {max(6.0, min(dur - 3.0, 16.0)):.1f} logo antes da piada/reação principal acontecer\n"
@@ -273,13 +274,14 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
 
     ok_safe = bool(v.get("seguro_familia_sem_18", False))
     ok_noads = bool(v.get("sem_propaganda_ou_aposta", False))
+    ok_nogame = bool(v.get("sem_gameplay_de_jogo", False))
     ok_clean = bool(v.get("video_limpo_sem_edicao_alheia", False))
     ok_lang = bool(v.get("idioma_br_ou_visual_universal", False))
     nota = int(v.get("nota_humor_ou_curiosidade", 0) or 0)
-    approved = ok_safe and ok_noads and ok_clean and ok_lang and nota >= min_score
+    approved = ok_safe and ok_noads and ok_nogame and ok_clean and ok_lang and nota >= min_score
     print(
-        f"[CURADOR V10.2 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} limpo={ok_clean} br={ok_lang} nota={nota}/10 "
-        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:110]}",
+        f"[CURADOR V10.3 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} sem_jogo={ok_nogame} limpo={ok_clean} br={ok_lang} nota={nota}/10 "
+        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:105]}",
         flush=True,
     )
     return approved, v
@@ -471,8 +473,8 @@ def _hunt_twitch_humor_br(output_path, used_ids):
     query($login: String!, $period: ClipsPeriod!) {
       user(login: $login) {
         displayName
-        clips(first: 10, criteria: { period: $period }) {
-          edges { node { slug title url viewCount durationSeconds } }
+        clips(first: 15, criteria: { period: $period }) {
+          edges { node { slug title url viewCount durationSeconds game { name } } }
         }
       }
     }
@@ -480,15 +482,16 @@ def _hunt_twitch_humor_br(output_path, used_ids):
     gql_game = """
     query($name: String!, $period: ClipsPeriod!) {
       game(name: $name) {
-        clips(first: 35, criteria: { period: $period, languages: [PT] }) {
+        clips(first: 40, criteria: { period: $period, languages: [PT] }) {
           edges { node { slug title url viewCount durationSeconds broadcaster { displayName } } }
         }
       }
     }
     """
 
+    allowed_irl_cats = {"just chatting", "talk shows & podcasts", "irl", "special events", ""}
     cands, seen = [], set()
-    sampled_logins = random.sample(TWITCH_BR_CREATORS, k=min(8, len(TWITCH_BR_CREATORS)))
+    sampled_logins = random.sample(TWITCH_BR_CREATORS, k=min(10, len(TWITCH_BR_CREATORS)))
     for login in sampled_logins:
         for period in ("LAST_DAY", "LAST_WEEK"):
             try:
@@ -497,6 +500,9 @@ def _hunt_twitch_humor_br(output_path, used_ids):
                 dname = u_obj.get("displayName") or login
                 for e in ((u_obj.get("clips") or {}).get("edges") or []):
                     n = e.get("node") or {}
+                    gname = ((n.get("game") or {}).get("name") or "").strip().lower()
+                    if gname not in allowed_irl_cats:
+                        continue  # PROIBIDO clipes de jogos (GTA, CS, LoL etc.) no modo Humor/Cortes!
                     slug = n.get("slug") or ""
                     title = (n.get("title") or "").strip()
                     dur = int(n.get("durationSeconds") or 0)
