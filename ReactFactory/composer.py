@@ -181,8 +181,10 @@ _FACE_CASCADE = None
 
 def _detect_speaker_anchor_x(video_path):
     """
-    Detecta a posição horizontal média do rosto do humorista/entrevistado (0.0=esq, 0.5=centro, 1.0=dir)
-    para enquadrar cortes horizontais (16:9) em 100% TELA CHEIA VERTICAL (1080x1920) sem cortar a pessoa!
+    Detecta a posição horizontal média do rosto do humorista/entrevistado (0.0=esq, 0.5=centro, 1.0=dir).
+    Retorna `(anchor_x, has_large_studio_face)`:
+    - Se houver um rosto grande de estúdio/podcast/câmera (`area >= 3.5%` do frame), ativa `full_bleed=True` (1080x1920 tela cheia)!
+    - Se for tela dividida/react com facecam pequena no canto, mantém o enquadramento Showcase Grande (sem cortar a webcam do canto!).
     """
     global _FACE_CASCADE
     try:
@@ -191,10 +193,10 @@ def _detect_speaker_anchor_x(video_path):
             if os.path.exists(xml_p):
                 _FACE_CASCADE = cv2.CascadeClassifier(xml_p)
         if _FACE_CASCADE is None:
-            return 0.5
+            return 0.5, False
         cap = cv2.VideoCapture(video_path)
         tot = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        xs = []
+        xs, big_hits = [], 0
         for frac in (0.15, 0.35, 0.55, 0.75):
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(tot * frac))
             ok, fr = cap.read()
@@ -203,20 +205,22 @@ def _detect_speaker_anchor_x(video_path):
             h, w = fr.shape[:2]
             if w <= h * 1.05:
                 cap.release()
-                return 0.5
-            gray = cv2.cvtColor(cv2.resize(fr, (640, int(640 * h / w))), cv2.COLOR_BGR2GRAY)
-            faces = _FACE_CASCADE.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(36, 36))
+                return 0.5, True
+            sh = int(640 * h / w)
+            gray = cv2.cvtColor(cv2.resize(fr, (640, sh)), cv2.COLOR_BGR2GRAY)
+            faces = _FACE_CASCADE.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(42, 42))
             if len(faces) > 0:
-                # Escolhe o maior rosto visível no quadro
                 fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
                 xs.append((fx + fw * 0.5) / 640.0)
+                if (fw * fh) / float(640 * max(1, sh)) >= 0.032:
+                    big_hits += 1
         cap.release()
-        if xs:
+        if xs and big_hits >= 2:
             xs.sort()
-            return float(xs[len(xs) // 2])
+            return float(xs[len(xs) // 2]), True
     except Exception:
         pass
-    return 0.5
+    return 0.5, False
 
 
 def fit_widescreen_cinematic(frame, target_w=1080, target_h=1920, zoom=1.0, pan_x=0.0, full_bleed=False, anchor_x=0.5):
@@ -414,8 +418,11 @@ def compose_react_short(
         f"Analise={inter_dur:.1f}s | Climax={part2_dur:.1f}s | Total={t_total:.1f}s"
     )
 
-    is_humor_full = (script_data.get("theme") or os.environ.get("CHANNEL_THEME", "humor_br")).strip().lower() != "gta6"
-    speaker_anchor_x = _detect_speaker_anchor_x(viral_video_path) if is_humor_full else 0.5
+    is_humor_theme = (script_data.get("theme") or os.environ.get("CHANNEL_THEME", "humor_br")).strip().lower() != "gta6"
+    if is_humor_theme:
+        speaker_anchor_x, is_humor_full = _detect_speaker_anchor_x(viral_video_path)
+    else:
+        speaker_anchor_x, is_humor_full = 0.5, False
     viral_reader = VideoClipReader(viral_video_path, max_dim=1440, compress=True)
 
     headline = script_data.get("headline_top", "OLHA ESSA RESPOSTA!")
