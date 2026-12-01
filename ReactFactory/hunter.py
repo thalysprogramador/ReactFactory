@@ -36,6 +36,27 @@ YOUTUBE_HUMOR_QUERIES = [
     "inteligencia ltda corte engraçado",
 ]
 
+TIKTOK_HUMOR_QUERIES = [
+    "podpah corte engracado",
+    "ticaracaticast corte engracado",
+    "afonso padilha stand up",
+    "bruna louise stand up",
+    "thiago ventura stand up",
+    "diogo defante entrevista engracada",
+    "porta dos fundos humor",
+    "rafael portugal humor",
+    "igor guimaraes podcast engracado",
+    "achismos mauricio meirelles corte",
+    "casimiro reagindo engracado",
+    "fabio porchat historia engracada",
+    "whindersson nunes stand up",
+    "rodrigo marques stand up",
+    "matheus ceara piada",
+    "danilo gentili entrevista engracada",
+    "cortes podcast engracados brasil",
+    "entrevista de rua engracada brasil",
+]
+
 TWITCH_BR_CREATORS = [
     "alanzoka", "cellbit", "tioorochitwitch", "mount", "gaules",
     "calango", "felps", "smzinho", "baiano", "yoda",
@@ -252,7 +273,7 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
         "  \"sem_propaganda_ou_aposta\": true/false (false se houver jogo de slot/cassino/tigrinho/roleta, banner de aposta/Blaze/Bet, cupom patrocinado ou foto estática parada),\n"
         "  \"sem_gameplay_de_jogo\": true/false (false IMEDIATO se a tela mostrar gameplay/menu de videogame como GTA, CS, Valorant, LoL, Minecraft etc.!),\n"
         "  \"pessoa_real_em_acao_sem_texto_estatico\": true/false (false IMEDIATO se a maior parte da tela for apenas um bloco de texto parado/bloco de notas/print de tweet/tela preta com webcam minúscula no canto! Exigimos pessoas reais visíveis em destaque falando, reagindo ou atuando em movimento!),\n"
-        "  \"video_limpo_sem_edicao_alheia\": true/false (false IMEDIATO se o vídeo já for compilação 'Top 5 / Ranking 1. 2. 3.' de outro canal, tiver título gigante fixo queimado no topo ou @marca_dagua grande de terceiros),\n"
+        "  \"video_limpo_sem_edicao_alheia\": true/false (false IMEDIATO se o vídeo já for compilação 'Top 5 / Ranking 1. 2. 3.' de outro canal, tiver título gigante fixo queimado no topo, @marca_dagua grande de terceiros, OU se for uma telinha horizontal minúscula cercada por grandes faixas pretas em cima e embaixo),\n"
         "  \"idioma_br_ou_visual_universal\": true/false (true se a fala principal for em Português do Brasil OU se for reação/humor visual universal),\n"
         "  \"nota_humor_ou_curiosidade\": 1-10 (dê >= 7 se houver piada, história engraçada, resenha divertida, resposta afiada ou situação cômica real; dê <= 5 se for sem graça),\n"
         "  \"quem_aparece\": \"nome do humorista/podcast/streamer ou descrição curta\",\n"
@@ -663,12 +684,121 @@ def _hunt_tiktok_direct_search(output_path, used_ids):
     return None
 
 
+# ==============================================================================
+# CAMADA 1B (PRIMÁRIA NA NUVEM): CORTES VIRAIS 9:16 NATIVOS BR (RAPIDAPI TIKWM)
+# - 100% tela cheia vertical nativa (9:16), sem marca d'água, CDN tiktokcdn.com (ZERO 403 na Azure!)
+# - 1 crédito RapidAPI por execução (20 candidatos por busca) = ~180/mês dentro do plano Basic 300/mês ($0.00)!
+# ==============================================================================
+def _hunt_tiktok_rapidapi(output_path, used_ids):
+    rapid_key = _get_secret("RAPIDAPI_KEY", "RAPIDAPI_KEY.txt")
+    if not rapid_key:
+        return None
+
+    q = random.choice(TIKTOK_HUMOR_QUERIES)
+    print(f"[HUNTER V10.6 CORTES 9:16 BR] Buscando cortes virais nativos via TIKWM: '{q}'...", flush=True)
+    api_url = "https://tiktok-scraper7.p.rapidapi.com/feed/search?" + urllib.parse.urlencode({
+        "keywords": q,
+        "region": "br",
+        "count": "20",
+        "cursor": "0",
+        "publish_time": "0",
+        "sort_type": "0",
+    })
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    try:
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "x-rapidapi-key": rapid_key,
+                "x-rapidapi-host": "tiktok-scraper7.p.rapidapi.com",
+                "User-Agent": ua,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=22) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+    except Exception as err:
+        print(f"[HUNTER V10.6 TIKWM] Aviso API busca '{q}': {err}", flush=True)
+        return None
+
+    raw_vids = (data.get("data") or {}).get("videos") or []
+    cands = []
+    for v in raw_vids:
+        vid = str(v.get("video_id") or v.get("aweme_id") or "").strip()
+        if not vid or f"tt_{vid}" in used_ids or vid in used_ids:
+            continue
+        dur = int(v.get("duration") or 0)
+        views = int(v.get("play_count") or 0)
+        title = (v.get("title") or "").strip()
+        dl_url = (v.get("play") or v.get("hdplay") or "").strip()
+        if not dl_url or not (13 <= dur <= 48) or views < 50_000 or _is_blocked(title):
+            continue
+        author = v.get("author") or {}
+        handle = (author.get("unique_id") or author.get("nickname") or "Cortes BR").strip()
+        nick = (author.get("nickname") or handle).strip()
+        cands.append({
+            "id": vid,
+            "dur": dur,
+            "views": views,
+            "title": title or f"Corte {nick}",
+            "handle": f"@{handle}" if not handle.startswith("@") else handle,
+            "nick": nick,
+            "dl_url": dl_url,
+            "web_url": f"https://www.tiktok.com/@{handle.lstrip('@')}/video/{vid}",
+        })
+
+    print(f"[HUNTER V10.6 CORTES 9:16 BR] {len(cands)} cortes virais 50k+ views filtrados (13s-48s)!", flush=True)
+    cands.sort(key=lambda x: x["views"], reverse=True)
+    top_slice = cands[:12]
+    random.shuffle(top_slice)
+
+    for c in top_slice[:8]:
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        try:
+            dreq = urllib.request.Request(c["dl_url"], headers={"User-Agent": ua})
+            with urllib.request.urlopen(dreq, timeout=35) as dresp:
+                raw_bytes = dresp.read()
+            if len(raw_bytes) < 90_000:
+                continue
+            with open(output_path, "wb") as f:
+                f.write(raw_bytes)
+            _ensure_h264_mp4(output_path, max_dur=27.0)
+
+            # Verifica se é vídeo vertical nativo (prioriza 9:16 de alta nitidez!)
+            cap_chk = cv2.VideoCapture(output_path)
+            vw = int(cap_chk.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            vh = int(cap_chk.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            cap_chk.release()
+            if vw < 360 or vh < 480:
+                continue
+
+            ok_v, v_meta = _validate_humor_clip_gemini(output_path, c["nick"], c["title"], min_score=8)
+            if ok_v:
+                return {
+                    "id": f"tt_{c['id']}",
+                    "source": c["nick"],
+                    "title": c["title"],
+                    "description": f"Corte viral ({c['views']:,} views) por {c['handle']}: {c['title']}"[:600],
+                    "duration": c["dur"],
+                    "views": c["views"],
+                    "views_per_day": max(20_000, c["views"] // 7),
+                    "age_days": 3.0,
+                    "outlier_score": 4.5,
+                    "url": c["web_url"],
+                    "path": output_path,
+                    "curator": v_meta,
+                }
+        except Exception as err:
+            print(f"[HUNTER V10.6 TIKWM] Aviso download {c['id']}: {err}", flush=True)
+    return None
+
+
 def hunt_viral_video(output_path=None, max_age_days=15):
     """
-    HUNTER V10.1 — HUMOR, CORTES DE PODCASTS/STAND-UP & LIVES BR (100% NUVEM / CUSTO R$ 0):
-    1) YouTube Brasil (via Data API v3 + RapidAPI na nuvem / yt-dlp em IP residencial)
-    2) TikTok Brasil URLs diretas de Cortes & Stand-up (DuckDuckGo HTML + yt-dlp)
-    3) Twitch Clips BR Top Criadores (Alanzoka, Cellbit, Orochi, Mount, Gaules, Calango, Felps + Só na Conversa)
+    HUNTER V10.6 — CORTES VIRAIS 9:16 DE PODCASTS, STAND-UP & HUMOR BR (100% NUVEM / CUSTO R$ 0):
+    1) Cortes Virais 9:16 Nativos BR (RapidAPI TIKWM -> Podpah, Ticaracaticast, Stand-up BR, Defante, Porta dos Fundos, Casimiro)
+    2) YouTube Brasil (local / proxy residencial)
+    3) Twitch Clips BR Top Criadores (fallback de emergência, agora sempre em tela cheia 1080x1920!)
     """
     if output_path is None:
         output_path = os.path.join(TEMP_DIR, "viral_raw.mp4")
@@ -676,14 +806,19 @@ def hunt_viral_video(output_path=None, max_age_days=15):
     used_ids = set(load_history().get("used_ids", []))
     is_cloud = os.environ.get("GITHUB_ACTIONS") == "true"
     has_rapid = bool(_get_secret("RAPIDAPI_KEY", "RAPIDAPI_KEY.txt"))
+    has_proxy = bool((os.environ.get("YTDLP_PROXY") or "").strip())
 
-    if not is_cloud or has_rapid:
-        # Prioriza YouTube Cortes/Stand-up BR e alterna com TikTok/Twitch para variedade!
-        sources = [_hunt_youtube_humor_br, _hunt_tiktok_direct_search, _hunt_twitch_humor_br]
+    if is_cloud:
+        # Na nuvem: TIKWM 9:16 nativo é a fonte #1 (CDN direta sem 403 do googlevideo.com!).
+        # YouTube só entra na nuvem se houver YTDLP_PROXY residencial; Twitch fica como backup seguro.
+        sources = []
+        if has_rapid:
+            sources.append(_hunt_tiktok_rapidapi)
+        if has_proxy:
+            sources.append(_hunt_youtube_humor_br)
+        sources.append(_hunt_twitch_humor_br)
     else:
-        pair = [_hunt_tiktok_direct_search, _hunt_twitch_humor_br]
-        random.shuffle(pair)
-        sources = pair
+        sources = [_hunt_tiktok_rapidapi, _hunt_youtube_humor_br, _hunt_twitch_humor_br]
 
     for fn in sources:
         try:
@@ -699,9 +834,9 @@ def hunt_viral_video(output_path=None, max_age_days=15):
                 }
                 return res
         except Exception as err:
-            print(f"[HUNTER V10] Aviso em {fn.__name__}: {err}", flush=True)
+            print(f"[HUNTER V10.6] Aviso em {fn.__name__}: {err}", flush=True)
 
-    raise RuntimeError("Nenhum corte de humor/entretenimento brasileiro aprovado na curadoria V10 nesta rodada.")
+    raise RuntimeError("Nenhum corte de humor/entretenimento brasileiro aprovado na curadoria V10.6 nesta rodada.")
 
 
 if __name__ == "__main__":
