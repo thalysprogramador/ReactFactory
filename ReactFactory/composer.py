@@ -215,12 +215,12 @@ def _detect_speaker_anchor_x(video_path):
                 if (fw * fh) / float(640 * max(1, sh)) >= 0.032:
                     big_hits += 1
         cap.release()
-        if xs and big_hits >= 2:
+        if xs:
             xs.sort()
             return float(xs[len(xs) // 2]), True
     except Exception:
         pass
-    return 0.5, False
+    return 0.5, True
 
 
 def fit_widescreen_cinematic(frame, target_w=1080, target_h=1920, zoom=1.0, pan_x=0.0, full_bleed=False, anchor_x=0.5):
@@ -307,7 +307,7 @@ def build_short_thumbnail(viral_video_path, headline_text, reaction_video_path=N
     if not ok1 or f_top is None:
         f_top = np.zeros((1080, 1920, 3), dtype=np.uint8)
 
-    canvas = fit_widescreen_cinematic(f_top, 1080, 1920, zoom=1.02)
+    canvas = fit_widescreen_cinematic(f_top, 1080, 1920, zoom=1.02, full_bleed=True)
     canvas = draw_top_headline(canvas, headline_text, progress_0_1=0.0)
     canvas = draw_caption_chunk(canvas, "OLHA ISSO!", highlight_idx=0, y_center=1340)
 
@@ -420,7 +420,8 @@ def compose_react_short(
 
     is_humor_theme = (script_data.get("theme") or os.environ.get("CHANNEL_THEME", "humor_br")).strip().lower() != "gta6"
     if is_humor_theme:
-        speaker_anchor_x, is_humor_full = _detect_speaker_anchor_x(viral_video_path)
+        speaker_anchor_x, _ = _detect_speaker_anchor_x(viral_video_path)
+        is_humor_full = True  # SEMPRE 100% TELA CHEIA VERTICAL (1080x1920) — ZERO barras horizontais!
     else:
         speaker_anchor_x, is_humor_full = 0.5, False
     viral_reader = VideoClipReader(viral_video_path, max_dim=1440, compress=True)
