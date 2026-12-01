@@ -250,7 +250,8 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
         "{\n"
         "  \"seguro_familia_sem_18\": true/false (false IMEDIATO se houver nudez, roupa íntima/biquíni sensual, conotação sexual explícita, violência, sangue, brigas reais, acidentes, tragédias, drogas ou discurso de ódio),\n"
         "  \"sem_propaganda_ou_aposta\": true/false (false se houver jogo de slot/cassino/tigrinho/roleta, banner de aposta/Blaze/Bet, cupom patrocinado ou foto estática parada),\n"
-        "  \"sem_gameplay_de_jogo\": true/false (false IMEDIATO se a tela mostrar gameplay/menu de videogame como GTA, CS, Valorant, LoL, Minecraft etc.! Queremos SOMENTE humor da vida real, cortes de podcast, stand-up comedy, entrevistas, conversas/resenhas em câmera cheia ou situações engraçadas reais!),\n"
+        "  \"sem_gameplay_de_jogo\": true/false (false IMEDIATO se a tela mostrar gameplay/menu de videogame como GTA, CS, Valorant, LoL, Minecraft etc.!),\n"
+        "  \"pessoa_real_em_acao_sem_texto_estatico\": true/false (false IMEDIATO se a maior parte da tela for apenas um bloco de texto parado/bloco de notas/print de tweet/tela preta com webcam minúscula no canto! Exigimos pessoas reais visíveis em destaque falando, reagindo ou atuando em movimento!),\n"
         "  \"video_limpo_sem_edicao_alheia\": true/false (false IMEDIATO se o vídeo já for compilação 'Top 5 / Ranking 1. 2. 3.' de outro canal, tiver título gigante fixo queimado no topo ou @marca_dagua grande de terceiros),\n"
         "  \"idioma_br_ou_visual_universal\": true/false (true se a fala principal for em Português do Brasil OU se for reação/humor visual universal),\n"
         "  \"nota_humor_ou_curiosidade\": 1-10 (dê >= 7 se houver piada, história engraçada, resenha divertida, resposta afiada ou situação cômica real; dê <= 5 se for sem graça),\n"
@@ -275,13 +276,14 @@ def _validate_humor_clip_gemini(video_path, source_label, raw_title="", min_scor
     ok_safe = bool(v.get("seguro_familia_sem_18", False))
     ok_noads = bool(v.get("sem_propaganda_ou_aposta", False))
     ok_nogame = bool(v.get("sem_gameplay_de_jogo", False))
+    ok_person = bool(v.get("pessoa_real_em_acao_sem_texto_estatico", False))
     ok_clean = bool(v.get("video_limpo_sem_edicao_alheia", False))
     ok_lang = bool(v.get("idioma_br_ou_visual_universal", False))
     nota = int(v.get("nota_humor_ou_curiosidade", 0) or 0)
-    approved = ok_safe and ok_noads and ok_nogame and ok_clean and ok_lang and nota >= min_score
+    approved = ok_safe and ok_noads and ok_nogame and ok_person and ok_clean and ok_lang and nota >= min_score
     print(
-        f"[CURADOR V10.3 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} sem_jogo={ok_nogame} limpo={ok_clean} br={ok_lang} nota={nota}/10 "
-        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:105]}",
+        f"[CURADOR V10.5 ({used_m})] {source_label} | safe={ok_safe} noads={ok_noads} sem_jogo={ok_nogame} pessoa={ok_person} limpo={ok_clean} br={ok_lang} nota={nota}/10 "
+        f"-> {'APROVADO' if approved else 'DESCARTADO'} | {v.get('resumo_exato_da_fala_e_cena', '')[:100]}",
         flush=True,
     )
     return approved, v
@@ -324,11 +326,26 @@ def _download_youtube_via_rapidapi(video_id, output_path, rapidapi_key):
                     dl_url = u
                     if fmt.get("qualityLabel") in ("720p", "480p", "1080p"):
                         break
+            # Formato 2: youtube-media-downloader -> videos.items + audios.items
             if not dl_url:
-                for it in ((data.get("videos") or {}).get("items") or []):
+                v_items = ((data.get("videos") or {}).get("items") or [])
+                a_items = ((data.get("audios") or {}).get("items") or [])
+                for it in v_items:
                     if it.get("url") and it.get("hasAudio"):
                         dl_url = it["url"]
                         break
+                if not dl_url and v_items and a_items:
+                    v_u = next((x["url"] for x in v_items if x.get("url") and x.get("extension") == "mp4"), v_items[0].get("url", ""))
+                    a_u = next((x["url"] for x in a_items if x.get("url") and x.get("extension") == "m4a"), a_items[0].get("url", ""))
+                    if v_u and a_u:
+                        r_mux = subprocess.run(
+                            [FFMPEG_EXE, "-y", "-i", v_u, "-i", a_u, "-t", "27", "-c:v", "copy", "-c:a", "aac", output_path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=35,
+                        )
+                        if r_mux.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 80_000:
+                            _ensure_h264_mp4(output_path)
+                            return True
+                        continue
             if not dl_url:
                 continue
 
@@ -438,7 +455,8 @@ def _hunt_youtube_humor_br(output_path, used_ids):
     top_slice = cands[:8]
     random.shuffle(top_slice)
 
-    for views, vid, title, ch_title, desc, dur in top_slice[:5]:
+    max_yt_tries = 2 if is_cloud else 5
+    for views, vid, title, ch_title, desc, dur in top_slice[:max_yt_tries]:
         if os.path.exists(output_path):
             os.remove(output_path)
         dl_ok = False
@@ -521,29 +539,37 @@ def _hunt_twitch_humor_br(output_path, used_ids):
             except Exception:
                 pass
 
-    try:
-        rg = requests.post("https://gql.twitch.tv/gql", headers=hdr, json={"query": gql_game, "variables": {"name": "Just Chatting", "period": "LAST_DAY"}}, timeout=12).json()
-        for e in ((((rg.get("data") or {}).get("game") or {}).get("clips") or {}).get("edges") or []):
-            n = e.get("node") or {}
-            slug = n.get("slug") or ""
-            title = (n.get("title") or "").strip()
-            dur = int(n.get("durationSeconds") or 0)
-            views = int(n.get("viewCount") or 0)
-            ch = ((n.get("broadcaster") or {}).get("displayName") or "Live BR").strip()
-            if not slug or slug in seen or f"tw_{slug}" in used_ids or slug in used_ids:
-                continue
-            if not (13 <= dur <= 50) or views < 200 or _is_blocked(title):
-                continue
-            seen.add(slug)
-            cands.append({"slug": slug, "title": title, "url": n.get("url") or f"https://clips.twitch.tv/{slug}", "views": views, "dur": dur, "ch": ch})
-    except Exception:
-        pass
+    for cat_name in ("Just Chatting", "Talk Shows & Podcasts"):
+        for period in ("LAST_DAY", "LAST_WEEK", "LAST_MONTH"):
+            try:
+                rg = requests.post(
+                    "https://gql.twitch.tv/gql",
+                    headers=hdr,
+                    json={"query": gql_game, "variables": {"name": cat_name, "period": period}},
+                    timeout=12,
+                ).json()
+                for e in ((((rg.get("data") or {}).get("game") or {}).get("clips") or {}).get("edges") or []):
+                    n = e.get("node") or {}
+                    slug = n.get("slug") or ""
+                    title = (n.get("title") or "").strip()
+                    dur = int(n.get("durationSeconds") or 0)
+                    views = int(n.get("viewCount") or 0)
+                    ch = ((n.get("broadcaster") or {}).get("displayName") or "Live BR").strip()
+                    if not slug or slug in seen or f"tw_{slug}" in used_ids or slug in used_ids:
+                        continue
+                    if not (13 <= dur <= 50) or views < 120 or _is_blocked(title):
+                        continue
+                    seen.add(slug)
+                    cands.append({"slug": slug, "title": title, "url": n.get("url") or f"https://clips.twitch.tv/{slug}", "views": views, "dur": dur, "ch": ch})
+            except Exception:
+                pass
 
+    print(f"[HUNTER V10.5 TWITCH BR] {len(cands)} cortes candidatos de Just Chatting & Podcasts PT-BR encontrados!", flush=True)
     cands.sort(key=lambda x: x["views"], reverse=True)
-    top_pool = cands[:16]
+    top_pool = cands[:24]
     random.shuffle(top_pool)
 
-    for c in top_pool[:10]:
+    for c in top_pool[:12]:
         if os.path.exists(output_path):
             os.remove(output_path)
         r_dl = subprocess.run(
