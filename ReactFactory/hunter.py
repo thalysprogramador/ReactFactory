@@ -687,118 +687,122 @@ def _hunt_tiktok_direct_search(output_path, used_ids):
 # ==============================================================================
 # CAMADA 1B (PRIMÁRIA NA NUVEM): CORTES VIRAIS 9:16 NATIVOS BR (RAPIDAPI TIKWM)
 # - 100% tela cheia vertical nativa (9:16), sem marca d'água, CDN tiktokcdn.com (ZERO 403 na Azure!)
-# - 1 crédito RapidAPI por execução (20 candidatos por busca) = ~180/mês dentro do plano Basic 300/mês ($0.00)!
+# - Até 2 buscas distintas por rodada (20 candidatos/busca) = bem abaixo dos 300 req/mês no ritmo 2 Shorts/dia!
 # ==============================================================================
 def _hunt_tiktok_rapidapi(output_path, used_ids):
     rapid_key = _get_secret("RAPIDAPI_KEY", "RAPIDAPI_KEY.txt")
     if not rapid_key:
         return None
 
-    q = random.choice(TIKTOK_HUMOR_QUERIES)
-    print(f"[HUNTER V10.6 CORTES 9:16 BR] Buscando cortes virais nativos via TIKWM: '{q}'...", flush=True)
-    api_url = "https://tiktok-scraper7.p.rapidapi.com/feed/search?" + urllib.parse.urlencode({
-        "keywords": q,
-        "region": "br",
-        "count": "20",
-        "cursor": "0",
-        "publish_time": "0",
-        "sort_type": "0",
-    })
     ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
-    try:
-        req = urllib.request.Request(
-            api_url,
-            headers={
-                "x-rapidapi-key": rapid_key,
-                "x-rapidapi-host": "tiktok-scraper7.p.rapidapi.com",
-                "User-Agent": ua,
-            },
-        )
-        with urllib.request.urlopen(req, timeout=22) as resp:
-            data = json.loads(resp.read().decode("utf-8", "ignore"))
-    except Exception as err:
-        print(f"[HUNTER V10.6 TIKWM] Aviso API busca '{q}': {err}", flush=True)
-        return None
+    queries = random.sample(TIKTOK_HUMOR_QUERIES, k=min(2, len(TIKTOK_HUMOR_QUERIES)))
+    seen_vids = set()
 
-    raw_vids = (data.get("data") or {}).get("videos") or []
-    cands = []
-    for v in raw_vids:
-        vid = str(v.get("video_id") or v.get("aweme_id") or "").strip()
-        if not vid or f"tt_{vid}" in used_ids or vid in used_ids:
-            continue
-        dur = int(v.get("duration") or 0)
-        views = int(v.get("play_count") or 0)
-        title = (v.get("title") or "").strip()
-        dl_url = (v.get("play") or v.get("hdplay") or "").strip()
-        if not dl_url or not (13 <= dur <= 48) or views < 50_000 or _is_blocked(title):
-            continue
-        author = v.get("author") or {}
-        handle = (author.get("unique_id") or author.get("nickname") or "Cortes BR").strip()
-        nick = (author.get("nickname") or handle).strip()
-        cands.append({
-            "id": vid,
-            "dur": dur,
-            "views": views,
-            "title": title or f"Corte {nick}",
-            "handle": f"@{handle}" if not handle.startswith("@") else handle,
-            "nick": nick,
-            "dl_url": dl_url,
-            "web_url": f"https://www.tiktok.com/@{handle.lstrip('@')}/video/{vid}",
+    for q_idx, q in enumerate(queries, 1):
+        print(f"[HUNTER V10.7 CORTES 9:16 BR] Busca {q_idx}/{len(queries)} via TIKWM: '{q}'...", flush=True)
+        api_url = "https://tiktok-scraper7.p.rapidapi.com/feed/search?" + urllib.parse.urlencode({
+            "keywords": q,
+            "region": "br",
+            "count": "20",
+            "cursor": "0",
+            "publish_time": "0",
+            "sort_type": "0",
         })
-
-    print(f"[HUNTER V10.6 CORTES 9:16 BR] {len(cands)} cortes virais 50k+ views filtrados (13s-48s)!", flush=True)
-    cands.sort(key=lambda x: x["views"], reverse=True)
-    top_slice = cands[:12]
-    random.shuffle(top_slice)
-
-    for c in top_slice[:8]:
-        if os.path.exists(output_path):
-            os.remove(output_path)
         try:
-            dreq = urllib.request.Request(c["dl_url"], headers={"User-Agent": ua})
-            with urllib.request.urlopen(dreq, timeout=35) as dresp:
-                raw_bytes = dresp.read()
-            if len(raw_bytes) < 90_000:
-                continue
-            with open(output_path, "wb") as f:
-                f.write(raw_bytes)
-            _ensure_h264_mp4(output_path, max_dur=27.0)
-
-            # Verifica se é vídeo vertical nativo (prioriza 9:16 de alta nitidez!)
-            cap_chk = cv2.VideoCapture(output_path)
-            vw = int(cap_chk.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-            vh = int(cap_chk.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-            cap_chk.release()
-            if vw < 360 or vh < 480:
-                continue
-
-            ok_v, v_meta = _validate_humor_clip_gemini(output_path, c["nick"], c["title"], min_score=8)
-            if ok_v:
-                return {
-                    "id": f"tt_{c['id']}",
-                    "source": c["nick"],
-                    "title": c["title"],
-                    "description": f"Corte viral ({c['views']:,} views) por {c['handle']}: {c['title']}"[:600],
-                    "duration": c["dur"],
-                    "views": c["views"],
-                    "views_per_day": max(20_000, c["views"] // 7),
-                    "age_days": 3.0,
-                    "outlier_score": 4.5,
-                    "url": c["web_url"],
-                    "path": output_path,
-                    "curator": v_meta,
-                }
+            req = urllib.request.Request(
+                api_url,
+                headers={
+                    "x-rapidapi-key": rapid_key,
+                    "x-rapidapi-host": "tiktok-scraper7.p.rapidapi.com",
+                    "User-Agent": ua,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=22) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
         except Exception as err:
-            print(f"[HUNTER V10.6 TIKWM] Aviso download {c['id']}: {err}", flush=True)
+            print(f"[HUNTER V10.7 TIKWM] Aviso API busca '{q}': {err}", flush=True)
+            continue
+
+        raw_vids = (data.get("data") or {}).get("videos") or []
+        cands = []
+        for v in raw_vids:
+            vid = str(v.get("video_id") or v.get("aweme_id") or "").strip()
+            if not vid or vid in seen_vids or f"tt_{vid}" in used_ids or vid in used_ids:
+                continue
+            dur = int(v.get("duration") or 0)
+            views = int(v.get("play_count") or 0)
+            title = (v.get("title") or "").strip()
+            dl_url = (v.get("play") or v.get("hdplay") or "").strip()
+            if not dl_url or not (13 <= dur <= 48) or views < 50_000 or _is_blocked(title):
+                continue
+            seen_vids.add(vid)
+            author = v.get("author") or {}
+            handle = (author.get("unique_id") or author.get("nickname") or "Cortes BR").strip()
+            nick = (author.get("nickname") or handle).strip()
+            cands.append({
+                "id": vid,
+                "dur": dur,
+                "views": views,
+                "title": title or f"Corte {nick}",
+                "handle": f"@{handle}" if not handle.startswith("@") else handle,
+                "nick": nick,
+                "dl_url": dl_url,
+                "web_url": f"https://www.tiktok.com/@{handle.lstrip('@')}/video/{vid}",
+            })
+
+        print(f"[HUNTER V10.7 CORTES 9:16 BR] {len(cands)} cortes virais 50k+ views filtrados (13s-48s)!", flush=True)
+        cands.sort(key=lambda x: x["views"], reverse=True)
+        top_slice = cands[:12]
+        random.shuffle(top_slice)
+
+        for c in top_slice[:8]:
+            if os.path.exists(output_path):
+                os.remove(output_path)
+            try:
+                dreq = urllib.request.Request(c["dl_url"], headers={"User-Agent": ua})
+                with urllib.request.urlopen(dreq, timeout=35) as dresp:
+                    raw_bytes = dresp.read()
+                if len(raw_bytes) < 90_000:
+                    continue
+                with open(output_path, "wb") as f:
+                    f.write(raw_bytes)
+                _ensure_h264_mp4(output_path, max_dur=27.0)
+
+                # Verifica se é vídeo vertical nativo (prioriza 9:16 de alta nitidez!)
+                cap_chk = cv2.VideoCapture(output_path)
+                vw = int(cap_chk.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                vh = int(cap_chk.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                cap_chk.release()
+                if vw < 360 or vh < 480:
+                    continue
+
+                ok_v, v_meta = _validate_humor_clip_gemini(output_path, c["nick"], c["title"], min_score=8)
+                if ok_v:
+                    return {
+                        "id": f"tt_{c['id']}",
+                        "source": c["nick"],
+                        "title": c["title"],
+                        "description": f"Corte viral ({c['views']:,} views) por {c['handle']}: {c['title']}"[:600],
+                        "duration": c["dur"],
+                        "views": c["views"],
+                        "views_per_day": max(20_000, c["views"] // 7),
+                        "age_days": 3.0,
+                        "outlier_score": 4.5,
+                        "url": c["web_url"],
+                        "path": output_path,
+                        "curator": v_meta,
+                    }
+            except Exception as err:
+                print(f"[HUNTER V10.7 TIKWM] Aviso download {c['id']}: {err}", flush=True)
     return None
 
 
 def hunt_viral_video(output_path=None, max_age_days=15):
     """
-    HUNTER V10.6 — CORTES VIRAIS 9:16 DE PODCASTS, STAND-UP & HUMOR BR (100% NUVEM / CUSTO R$ 0):
-    1) Cortes Virais 9:16 Nativos BR (RapidAPI TIKWM -> Podpah, Ticaracaticast, Stand-up BR, Defante, Porta dos Fundos, Casimiro)
+    HUNTER V10.7 — CORTES VIRAIS 9:16 DE PODCASTS, STAND-UP & HUMOR BR (100% NUVEM / CUSTO R$ 0):
+    1) Cortes Virais 9:16 Nativos BR (RapidAPI TIKWM -> até 2 buscas de Podpah, Ticaracaticast, Stand-up BR, Defante, Porta dos Fundos, Casimiro)
     2) YouTube Brasil (local / proxy residencial)
-    3) Twitch Clips BR Top Criadores (fallback de emergência, agora sempre em tela cheia 1080x1920!)
+    3) Twitch Clips BR Top Criadores (desligado na nuvem por padrão; só ativa se ALLOW_TWITCH_FALLBACK=true)
     """
     if output_path is None:
         output_path = os.path.join(TEMP_DIR, "viral_raw.mp4")
@@ -809,14 +813,15 @@ def hunt_viral_video(output_path=None, max_age_days=15):
     has_proxy = bool((os.environ.get("YTDLP_PROXY") or "").strip())
 
     if is_cloud:
-        # Na nuvem: TIKWM 9:16 nativo é a fonte #1 (CDN direta sem 403 do googlevideo.com!).
-        # YouTube só entra na nuvem se houver YTDLP_PROXY residencial; Twitch fica como backup seguro.
+        # Na nuvem: TIKWM 9:16 nativo é a fonte #100% (CDN direta sem 403).
+        # Twitch fallback fica desligado por padrão para evitar clipes fracos de streamers; ative só com ALLOW_TWITCH_FALLBACK=true.
         sources = []
         if has_rapid:
             sources.append(_hunt_tiktok_rapidapi)
         if has_proxy:
             sources.append(_hunt_youtube_humor_br)
-        sources.append(_hunt_twitch_humor_br)
+        if os.environ.get("ALLOW_TWITCH_FALLBACK") == "true":
+            sources.append(_hunt_twitch_humor_br)
     else:
         sources = [_hunt_tiktok_rapidapi, _hunt_youtube_humor_br, _hunt_twitch_humor_br]
 
@@ -834,9 +839,9 @@ def hunt_viral_video(output_path=None, max_age_days=15):
                 }
                 return res
         except Exception as err:
-            print(f"[HUNTER V10.6] Aviso em {fn.__name__}: {err}", flush=True)
+            print(f"[HUNTER V10.7] Aviso em {fn.__name__}: {err}", flush=True)
 
-    raise RuntimeError("Nenhum corte de humor/entretenimento brasileiro aprovado na curadoria V10.6 nesta rodada.")
+    raise RuntimeError("Nenhum corte de humor/entretenimento brasileiro aprovado na curadoria V10.7 nesta rodada.")
 
 
 if __name__ == "__main__":
